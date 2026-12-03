@@ -3,10 +3,12 @@
 Every file kpp downloads comes from here: library releases, the files CI needs from third parties,
 and kpp's own releases. All of it is static files that NFS's Apache serves from the site's
 `/home/public/registry/` as https://kpp.net/registry/. There is no server code in stage 1, so a
-mirror is just a copy of this directory on any web server. The files are written only by
-`kpp publish` (a maintainer's machine, over SSH) until the registry's CGI program takes publishes
-(stage 2). Design: [docs/library-registry.md](../../docs/library-registry.md), "Hosting on
-kpp.net".
+mirror is just a copy of this directory on any web server. Library releases are written only by the
+registry's CGI program, `registry.cgi`, from `kpp publish` requests signed with a maintainer's SSH key
+(decided 2026-12-03; until it runs, `kpp publish --store DIR` writes the same files into a directory,
+and kpp reads such a store with `--registry DIR`). kpp's own packages and `mirror/` keep CI's upload
+over SSH (`publish.ps1`). Design: [docs/library-registry.md](../../docs/library-registry.md), "Hosting
+on kpp.net" and "The libraries the game uses, on kpp.net".
 
 ```
 https://kpp.net/registry/
@@ -18,6 +20,9 @@ https://kpp.net/registry/
     <hh>/<hex>.zip            a release's files; <hex> is its tree hash, <hh> its first two digits
     <hh>/<hex>.manifest       the manifest the tree hash is the SHA-256 of (tree_hash.py)
     <hh>/<hex>.exports        its top-level names (kpp --exports): the clash check before download, for unscoped releases
+    <hh>/<hex>.sig            the publisher's signature, in OpenSSH's format, over the release's name, version, revision and tree
+  log/
+    <yyyy>-<mm>.jsonl         every publish, yank, owner change and removal, one JSON line each (who, what, when, the tree); append only
   mirror/
     <sha256>/<file name>      third-party files CI and builds download (SDL3-devel-3.4.18-VC.zip...),
                               named by the SHA-256 of the file itself
@@ -35,11 +40,14 @@ https://kpp.net/registry/
   "releases": [
     {
       "version": "1.4.2",
+      "revision": 0,
       "tree": "sha256-tree:3f9c...",
       "archive": "archives/3f/3f9c....zip",
       "archive_sha256": "9a1b...",
       "size": 48213,
       "kpp": "0.2",
+      "license": "Apache-2.0 WITH LLVM-exception",
+      "targets": ["windows", "linux", "freebsd"],
       "unscoped": false,
       "dependencies": [{"name": "zlib", "min": "1.3.1"}],
       "options": [
@@ -48,6 +56,9 @@ https://kpp.net/registry/
       ],
       "published": "2026-11-12T10:31:07Z",
       "commit": "8d0c...",
+      "publisher": "kovarex",
+      "signature": "archives/3f/3f9c....sig",
+      "checks": [{"kpp": "0.2.2100", "target": "windows", "result": "pass"}],
       "yanked": null
     }
   ]
@@ -61,7 +72,7 @@ Options -Indexes
 <If "%{REQUEST_URI} =~ m#^/registry/(archives|mirror|kpp/releases)/#">
   Header set Cache-Control "public, max-age=31536000, immutable"
 </If>
-<If "%{REQUEST_URI} =~ m#^/registry/(index/|kpp/latest\.json)#">
+<If "%{REQUEST_URI} =~ m#^/registry/(index/|log/|kpp/latest\.json)#">
   Header set Cache-Control "public, max-age=60"
 </If>
 ```
@@ -76,7 +87,20 @@ Options -Indexes
   skips a file whose path exists (`test -e`), copies to a temporary name and moves it into place
   with `mv -n`. Only `kpp/latest.json` is replaced, by a rename. A maintainer's upload from
   PC-PRACOVNA may use `rsync --ignore-existing`, which follows the same rule. A release's entry in
-  the index changes only to set `yanked` (a reason string).
+  the index changes only to set `yanked` (a reason string) and to add the check job's results
+  (`checks`).
+- Fields of 2026-12-03: `revision` is the package revision (`zlib 1.3.2#1` is version 1.3.2,
+  revision 1; kpp's own libraries keep 0); a port's entry also has `upstream` (`{"name", "version",
+  "url", "sha256"}` of upstream's archive) and `converter` (the kpp version whose converter wrote
+  its sources); `license` is the SPDX expression; `targets` the platforms the release supports
+  (`--target` names); `publisher` the maintainer who signed it, and `signature` the `.sig` file;
+  `checks` what kpp's CI found building the release with a newer kpp, which never removes it.
+- Publishing (decided 2026-12-03, `registry.cgi`): a maintainer's `kpp publish` sends the archive and
+  its signature in one HTTPS request. The program checks the signature against the name's maintainers
+  (the first publisher of a new name owns it), a version and revision above the last, the archive's
+  tree hash, a licence file and an SPDX `license`, no prebuilt binary unless the library is marked
+  binary, a size limit, and that no exported name or option of the previous revision is gone. Then it
+  writes the archive, its manifest, exports and signature, then the index entry, then the log line.
 - `unscoped` is true when the library's build.kpp says `lib.unscoped = true` (docs/design.md
   section 16): its names are bare instead of `json::...`. The library page shows it.
 - `options` are the library's build.kpp options for that release (docs/library-registry.md,

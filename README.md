@@ -5,6 +5,10 @@ kovarex's decisions (2026-10-31):
 - The canonical git repositories live on kpp.net, and GitHub is the mirror where pull requests and
   issues happen.
 - The website and the library registry are written in kpp.
+- (2026-12-03) kpp.net takes released packages of libraries from their maintainers, who sign them
+  with their SSH keys (`registry.cgi`); a library needs no repository, and the game's converted
+  libraries start as public repositories of his, one per library
+  ([docs/library-registry.md](../docs/library-registry.md), "The libraries the game uses, on kpp.net").
 
 The design, with what NFS offers and its sources, is in
 [docs/library-registry.md](../docs/library-registry.md), "Hosting on kpp.net". This directory holds
