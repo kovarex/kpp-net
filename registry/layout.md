@@ -6,7 +6,7 @@ and kpp's own releases. All of it is static files that NFS's Apache serves from 
 mirror is just a copy of this directory on any web server. Library releases are written only by the
 registry's CGI program, `registry.cgi`, from `kpp publish` requests signed with a maintainer's SSH key
 (decided 2026-12-03; until it runs, `kpp publish --store DIR` writes the same files into a directory,
-and kpp reads such a store with `--registry DIR`). kpp's own packages and `mirror/` keep CI's upload
+and kpp reads such a store with `--registry DIR`: docs/build.md, "build.lock and the copies"). kpp's own packages and `mirror/` keep CI's upload
 over SSH (`publish.ps1`). Design: [docs/library-registry.md](../../docs/library-registry.md), "Hosting
 on kpp.net" and "The libraries the game uses, on kpp.net".
 
@@ -116,11 +116,15 @@ Options -Indexes
   ```
 
   `ssh-keygen -Y verify -f ALLOWED_SIGNERS -I MAINTAINER -n kpp-release -s <hex>.sig < TEXT` checks it.
-- A store in a directory (`kpp publish --store DIR`; kpp will read one with `--registry DIR`): the same files, its
+- A store in a directory (`kpp publish --store DIR`; a build reads one with `--registry DIR`, 2026-12-03): the same files, its
   `config.json` with `"archives": "archives/"` (relative to the store), each entry's `publisher` the
   signing key's fingerprint (`SHA256:...`) where kpp.net names the maintainer, and `"breaking": true`
   on a revision `kpp publish --breaking` published. Archives are stored zips until kpp's downloads
-  compress them; `.exports` is not written yet (`kpp --exports` is not built), nor `commit`.
+  compress them; `.exports` is not written yet (`kpp --exports` is not built), nor `commit`. Reading it, kpp
+  takes `index/NAME.json` (`config.json`'s `format` must be 1), unpacks a release's `archive` (a path in
+  the store; stored or deflated entries) after checking its `archive_sha256`, and checks the files' tree
+  hash against the entry's `tree`; it skips `yanked` and `removed` releases when it chooses one, and
+  does not check `.sig`.
 - `unscoped` is true when the library's build.kpp says `lib.unscoped = true` (docs/design.md
   section 16): its names are bare instead of `json::...`. The library page shows it.
 - `options` are the library's build.kpp options for that release (docs/library-registry.md,
