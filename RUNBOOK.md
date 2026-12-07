@@ -5,7 +5,8 @@ GitHub account or keys. Nothing here has been run, and no Claude thread may run 
 
 Order matters: GitHub stays the place everyone pushes to until step 5. The one placeholder is
 `<host>`: the SSH host NFS's panel shows for the site, as in `ssh.<host>.nearlyfreespeech.net`.
-The design is in [docs/library-registry.md](../docs/library-registry.md), "Hosting on kpp.net".
+The design is in kpp's
+[docs/library-registry.md](https://github.com/kovarex/kpp/blob/master/docs/library-registry.md), "Hosting on kpp.net".
 
 **No thread connects to kpp.net** (SSH, uploads, CI publishing) until kovarex says go.
 
@@ -43,7 +44,7 @@ schedules them.
 ```sh
 uname -a; freebsd-version; which git clang cc rsync sqlite3; git --version; clang --version
 ```
-Write the output into docs/library-registry.md ("What NFS offers"): the FreeBSD version, and
+Write the output into kpp's docs/library-registry.md ("What NFS offers"): the FreeBSD version, and
 whether git and clang are there. Send NFS support the questions in [README.md](README.md),
 item 4, and record the answers in the same place.
 
@@ -54,7 +55,7 @@ cd /home/private/git
 git init --bare --initial-branch=master kpp.git
 ```
 `registry-index.git` comes when the first library is published, and `libraries/<name>.git` only
-when a library leaves `kpp.git` (docs/library-registry.md, "Git"). factorio-in-kpp is **not** put
+when a library leaves `kpp.git` (kpp's docs/library-registry.md, "Git"). factorio-in-kpp is **not** put
 on kpp.net: it stays private on GitHub (kovarex, 2026-11-01).
 
 From PC-PRACOVNA, fill it from the current GitHub repository (all branches and tags):
@@ -100,21 +101,23 @@ ruleset; the merge button is left alone by convention.
 1. On PC-PRACOVNA: run `ssh-keygen -t ed25519 -f %USERPROFILE%\.ssh\kppnet-backup` and add the
    `.pub` to the keychain.
 2. Create a scheduled task, daily at 05:00:
-   `powershell -NoProfile -ExecutionPolicy Bypass -File C:\kpp\kppnet\backup\pull-backup.ps1 -SshTarget kpp_kovarex@ssh.<host>.nearlyfreespeech.net -Destination D:\backup\kpp.net`
-   Point the destination at a disk that is itself backed up. A second copy elsewhere (Wube's NAS,
-   cloud storage) is cheap insurance.
+   `powershell -NoProfile -ExecutionPolicy Bypass -File C:\kpp-net\backup\pull-backup.ps1 -SshTarget kpp_kovarex@ssh.<host>.nearlyfreespeech.net -Destination D:\backup\kpp.net`
+   (C:\kpp-net is a clone of this repository.) Point the destination at a disk that is itself
+   backed up. A second copy elsewhere (Wube's NAS, cloud storage) is cheap insurance.
 3. Run it once by hand and check that it ends with "backup ... done".
 
 ## 7. The registry directory (kovarex, once there is a first library)
 ```sh
 mkdir -p /home/public/registry/index /home/public/registry/archives /home/public/registry/mirror /home/public/registry/kpp
 ```
-Put the `.htaccess` from [registry/layout.md](registry/layout.md) into `/home/public/registry/`.
+Put the `.htaccess` from kpp's
+[kppnet/registry/layout.md](https://github.com/kovarex/kpp/blob/master/kppnet/registry/layout.md) into
+`/home/public/registry/`.
 Libraries (stage 1) are published by a maintainer's `kpp publish`.
 
 ## 8. CI's access to kpp.net (kovarex)
-CI writes kpp's packages to `registry/kpp/` with
-`tools/release/publish.ps1`, over OpenSSH (ci.yml; docs/build.md "Continuous integration").
+kpp's CI writes kpp's packages to `registry/kpp/` with kpp's
+`tools/release/publish.ps1`, over OpenSSH (its ci.yml; its docs/build.md, "Continuous integration").
 Without these settings it skips kpp.net and says so.
 1. On PC-PRACOVNA, make a key for CI only, without a passphrase:
    `ssh-keygen -t ed25519 -f kppnet-ci -N "" -C ci@kpp.net`.

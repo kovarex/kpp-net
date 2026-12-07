@@ -1,15 +1,21 @@
 # kppsite: kpp.net's site generator
 
-A kpp program that writes kpp.net's website as static files: stage 1 of
-[docs/library-registry.md](../../docs/library-registry.md), "The website and the library provider
-in kpp". It runs on Windows today; NFS's Apache serves what it writes. It uses the official
-libraries: [markdown](../../libraries/markdown/README.md), [html](../../libraries/html/README.md),
-[json](../../libraries/json/README.md) and [url](../../libraries/url/README.md).
+A kpp program that writes kpp.net's website as static files: stage 1 of kpp's
+[docs/library-registry.md](https://github.com/kovarex/kpp/blob/master/docs/library-registry.md),
+"The website and the library provider in kpp". It runs on Windows today; NFS's Apache serves what it
+writes. It uses the official libraries, which come with kpp (its `libraries\`, where `use("json")` finds
+them): [markdown](https://github.com/kovarex/kpp/blob/master/libraries/markdown/README.md),
+[html](https://github.com/kovarex/kpp/blob/master/libraries/html/README.md),
+[json](https://github.com/kovarex/kpp/blob/master/libraries/json/README.md) and
+[url](https://github.com/kovarex/kpp/blob/master/libraries/url/README.md).
+
+`--repository` is a clone of [kpp](https://github.com/kovarex/kpp) (C:\kpp here): its documents and
+libraries become the site's pages.
 
 ```
-cd kppnet\site
+cd site
 kpp --release
-build\release\kppsite.exe --repository ..\.. --out C:\kpp-sandbox\site --commit 86c29dc --registry <copy of kpp.net/registry>
+build\release\kppsite.exe --repository C:\kpp --out C:\kpp-sandbox\site --commit 86c29dc --registry <copy of kpp.net/registry>
 ```
 
 It writes into `--out`:
@@ -31,8 +37,9 @@ has no heading for are **warnings** (printed, counted; the page keeps the link a
 (a missing directory, an index file that is not JSON, one whose name differs from its file's) stop
 the run with exit code 1. Headings get GitHub's ids, so anchors written for GitHub work.
 
-**The registry.** `--registry DIR` is a copy of the store's directory
-([kppnet/registry/layout.md](../registry/layout.md)): kppsite reads `DIR/index/<name>.json`.
+**The registry.** `--registry DIR` is a copy of the store's directory (kpp's
+[kppnet/registry/layout.md](https://github.com/kovarex/kpp/blob/master/kppnet/registry/layout.md)):
+kppsite reads `DIR/index/<name>.json`.
 Archive links point at `--registry-url` (https://kpp.net/registry/). The site's library pages live
 under `libraries/`, apart from `registry/`, the store kpp downloads from. Without `--registry`
 every library shows as not published.
@@ -44,8 +51,8 @@ libraries that are only in the registry (their README is in their archive).
 ## Tests
 
 `kpp --test` in this directory: relative links, titles, summaries, the release table.
-`compiler\tests\run_tests.cmd` also builds kppsite and runs it over the repository with
-`fixture/registry` (two libraries, one release yanked) as the registry, and checks that it writes
-the fixture's pages.
+CI ([../.github/workflows/ci.yml](../.github/workflows/ci.yml)) also builds kppsite and runs it over
+kpp's repository with `fixture/registry` (two libraries, one release yanked) as the registry, and checks
+that it writes the fixture's pages, on Linux and on Windows; and it runs the tests on FreeBSD 14.3.
 
 Measured: the repository's 48 Markdown files and 7 libraries in 0.23 s, debug build, one run.

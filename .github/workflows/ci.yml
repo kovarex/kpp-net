@@ -1,0 +1,213 @@
+# kppsite built and tested with kpp's latest release, the one a run by hand names, or the latest of
+# the night (kpp's own CI tested kppsite until it moved here, 2026-12-07; the nightly run is what
+# notices a kpp release that breaks it): on Linux and on Windows its tests and a run over kpp's
+# repository with fixture/registry as the store, which must write the fixture's library pages; its
+# tests built for FreeBSD 14.3 (NFS's system) on Windows, whose kpp package carries FreeBSD's sysroot,
+# and run in a FreeBSD VM; and registry/tree_hash.py compared with kpp's. Nothing here connects to
+# kpp.net.
+name: ci
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  schedule:
+    - cron: '47 4 * * *' # 04:47 UTC, after kpp's nightly; outside 06:00-09:00 Pacific
+  workflow_dispatch:
+    inputs:
+      kpp:
+        description: "kpp's release tag (v0.2.N); empty: the latest"
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  # The release every job uses, by its tag.
+  kpp:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WANTED: ${{ inputs.kpp }}
+        run: |
+          tag="$WANTED"
+          [ -n "$tag" ] || tag=$(gh api repos/kovarex/kpp/releases/latest --jq .tag_name)
+          gh api "repos/kovarex/kpp/releases/tags/$tag" --jq .tag_name
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "kpp $tag (https://github.com/kovarex/kpp/releases/tag/$tag)" >> "$GITHUB_STEP_SUMMARY"
+
+  linux:
+    needs: kpp
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # kpp's repository at the release's commit: kppsite's run makes pages of its documents and
+      # libraries, and registry/tree_hash.py must be its kppnet/registry/tree_hash.py.
+      - uses: actions/checkout@v4
+        with:
+          repository: kovarex/kpp
+          ref: ${{ needs.kpp.outputs.tag }}
+          path: kpp
+
+      - name: registry/tree_hash.py is kpp's
+        run: |
+          if ! cmp registry/tree_hash.py kpp/kppnet/registry/tree_hash.py; then
+            diff registry/tree_hash.py kpp/kppnet/registry/tree_hash.py || true
+            echo "registry/tree_hash.py is not kpp's kppnet/registry/tree_hash.py (${{ needs.kpp.outputs.tag }}): copy kpp's"
+            exit 1
+          fi
+
+      # kpp's code style (its docs/code-style.md), the rules kpp's own tests check: its tools/style/kppstyle.py
+      # --fix corrects them.
+      - name: code style
+        run: python3 -I kpp/tools/style/kppstyle.py --fixable --tracked site
+
+      # Clang 19 and its lld, which kpp's Linux release builds with (its README.txt). apt with time
+      # limits, tried 3 times, as kpp's CI does (an Ubuntu mirror once held it for 40 minutes).
+      - name: clang 19
+        run: |
+          apt="-q -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
+          for attempt in 1 2 3; do
+            if timeout 300 sudo apt-get update $apt && timeout 600 sudo apt-get install -y $apt clang-19 lld-19; then break; fi
+            [ "$attempt" -lt 3 ] || { echo "apt-get failed 3 times"; exit 1; }
+            echo "apt-get attempt $attempt failed; again in 30 s"
+            sleep 30
+          done
+          echo "KPP_CLANG=/usr/bin/clang-19" >> "$GITHUB_ENV"
+
+      - name: kpp
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.kpp.outputs.tag }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/kpp"
+          gh release download "$TAG" --repo kovarex/kpp --pattern 'kpp-*-linux-x86_64.tar.gz' --dir "$RUNNER_TEMP/kpp"
+          tar -xzf "$RUNNER_TEMP"/kpp/kpp-*-linux-x86_64.tar.gz -C "$RUNNER_TEMP/kpp"
+          dir=$(echo "$RUNNER_TEMP"/kpp/kpp-*-linux-x86_64)
+          echo "$dir" >> "$GITHUB_PATH"
+          "$dir/kpp" --version
+
+      - name: kppsite's tests
+        working-directory: site
+        run: kpp --no-server --test
+
+      # The run must end with exit code 0 and write the page of the fixture registry's own library.
+      - name: kppsite over kpp's repository
+        working-directory: site
+        run: |
+          kpp --no-server --debug
+          ./build/debug/kppsite --out "$RUNNER_TEMP/site" --repository ../kpp --registry fixture/registry
+          test -f "$RUNNER_TEMP/site/libraries/thirdparty.html" || { echo "no page for the fixture registry's library"; exit 1; }
+
+  windows:
+    needs: kpp
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        with:
+          repository: kovarex/kpp
+          ref: ${{ needs.kpp.outputs.tag }}
+          path: kpp
+
+      # kpp's Windows package: kpp.exe with its own toolchain (llvm-mingw's clang and lld), the
+      # official libraries and FreeBSD 14.3's sysroot (its README.txt).
+      - name: kpp
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.kpp.outputs.tag }}
+        run: |
+          $version = $env:TAG.TrimStart('v')
+          gh release download $env:TAG --repo kovarex/kpp --pattern "kpp-$version.zip" --dir "$env:RUNNER_TEMP"
+          if ($LASTEXITCODE -ne 0) { throw 'gh release download failed' }
+          Expand-Archive "$env:RUNNER_TEMP\kpp-$version.zip" "$env:RUNNER_TEMP\kpp"
+          "$env:RUNNER_TEMP\kpp" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          & "$env:RUNNER_TEMP\kpp\kpp.exe" --version
+
+      - name: kppsite's tests
+        working-directory: site
+        shell: pwsh
+        run: |
+          kpp --no-server --test
+          if ($LASTEXITCODE -ne 0) { throw "kpp --test failed ($LASTEXITCODE)" }
+
+      - name: kppsite over kpp's repository
+        working-directory: site
+        shell: pwsh
+        run: |
+          kpp --no-server --debug
+          if ($LASTEXITCODE -ne 0) { throw "kpp --debug failed ($LASTEXITCODE)" }
+          .\build\debug\kppsite.exe --out "$env:RUNNER_TEMP\site" --repository ..\kpp --registry fixture\registry
+          if ($LASTEXITCODE -ne 0) { throw "kppsite failed ($LASTEXITCODE)" }
+          if (-not (Test-Path "$env:RUNNER_TEMP\site\libraries\thirdparty.html")) { throw "no page for the fixture registry's library" }
+
+      # The tests built for FreeBSD 14.3 with the package's sysroot (kpp --target freebsd --no-run
+      # --test names the program it built), for the freebsd job.
+      - name: kppsite's tests built for FreeBSD
+        working-directory: site
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $log = & kpp --no-server --target freebsd --no-run --test 2>&1 | ForEach-Object { "$_" }
+          $code = $LASTEXITCODE
+          $log
+          if ($code -ne 0) { throw "kpp --target freebsd --no-run --test failed ($code)" }
+          $elf = $log | ForEach-Object { if ($_ -match '^kpp --test: built (.*) \(not run: --no-run\)$') { $Matches[1] } } | Select-Object -First 1
+          if (-not $elf -or -not (Test-Path $elf)) { throw 'kpp named no test program' }
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\freebsd" | Out-Null
+          Copy-Item $elf "$env:RUNNER_TEMP\freebsd\kppsite-tests.elf"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kppsite-freebsd
+          path: ${{ runner.temp }}/freebsd/kppsite-tests.elf
+          retention-days: 3
+          if-no-files-found: error
+
+  # The tests in a FreeBSD 14.3 VM, from the checkout's site/ (they read fixture/), at most 120 s and
+  # 4 GB of address space, as kpp's libraries_freebsd_run: the job fails unless they end with
+  # "N tests, 0 failed" and exit code 0.
+  freebsd:
+    needs: windows
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: kppsite-freebsd
+          path: freebsd
+
+      - name: kppsite's tests on FreeBSD 14.3
+        uses: vmactions/freebsd-vm@c46abacb49f09938ca4e1702d15d836285d694cc # v1.5.9, as kpp's CI
+        with:
+          release: '14.3'
+          sync: rsync
+          copyback: true
+          run: |
+            freebsd-version
+            cp freebsd/kppsite-tests.elf /tmp/kppsite-tests && chmod +x /tmp/kppsite-tests
+            (cd site && ulimit -v 4194304 && exec timeout 120 /tmp/kppsite-tests) > freebsd/run.log 2>&1
+            echo "exit $?" >> freebsd/run.log
+            cat freebsd/run.log
+
+      - name: Summary
+        if: always()
+        run: |
+          log=freebsd/run.log
+          last=$(grep -E '^[0-9]+ tests?, [0-9]+ failed$' "$log" 2>/dev/null | tail -n 1)
+          code=$(grep -E '^exit [0-9]+$' "$log" 2>/dev/null | tail -n 1)
+          { echo '### kppsite on FreeBSD 14.3'; echo; echo "    ${last:-no summary line}, ${code:-no exit code}"; } >> "$GITHUB_STEP_SUMMARY"
+          [ "$code" = "exit 0" ] && echo "$last" | grep -q ', 0 failed$'

@@ -1,4 +1,15 @@
-# kppnet: kpp.net on NearlyFreeSpeech.NET
+# kpp-net: kpp.net on NearlyFreeSpeech.NET
+
+kpp.net is the site and library registry of [kpp](https://github.com/kovarex/kpp). This repository holds what
+runs it: kppsite, the site generator in kpp ([site/](site/README.md)), the runbook for the hosting
+([RUNBOOK.md](RUNBOOK.md)), the hook that mirrors kpp.net's repositories to GitHub and the daily backup pull.
+It was kpp's `kppnet/` directory until 2026-12-07 and moved here with its history: `git log` shows the commits
+that changed these files there, whose messages name them as `kppnet/...` and say what else they changed in kpp.
+
+The registry's store format stays in kpp, beside the client that reads and writes it (`kpp publish --store`,
+`--registry`, `kpp update`):
+[kppnet/registry/layout.md](https://github.com/kovarex/kpp/blob/master/kppnet/registry/layout.md) and its
+reference tree hash, tree_hash.py. A change to the format starts there.
 
 kovarex's decisions (2026-10-31):
 - kpp.net is his, at NearlyFreeSpeech.NET (NFS), and it hosts the site.
@@ -8,11 +19,13 @@ kovarex's decisions (2026-10-31):
 - (2026-12-03) kpp.net takes released packages of libraries from their maintainers, who sign them
   with their SSH keys (`registry.cgi`); a library needs no repository, and the game's converted
   libraries start as public repositories of his, one per library
-  ([docs/library-registry.md](../docs/library-registry.md), "The libraries the game uses, on kpp.net").
+  ([kpp's docs/library-registry.md](https://github.com/kovarex/kpp/blob/master/docs/library-registry.md),
+  "The libraries the game uses, on kpp.net").
+- (2026-12-07) kpp.net's service is a repository of its own, this one.
 
 The design, with what NFS offers and its sources, is in
-[docs/library-registry.md](../docs/library-registry.md), "Hosting on kpp.net". This directory holds
-the operational part. **Nothing here has been run against kpp.net.**
+[kpp's docs/library-registry.md](https://github.com/kovarex/kpp/blob/master/docs/library-registry.md),
+"Hosting on kpp.net". **Nothing here has been run against kpp.net.**
 
 | Path | What |
 |---|---|
@@ -20,10 +33,21 @@ the operational part. **Nothing here has been run against kpp.net.**
 | [git/post-receive](git/post-receive) | the hook on kpp.net that pushes every update to GitHub (if NFS allows outbound connections) |
 | [backup/pull-backup.ps1](backup/pull-backup.ps1) | the daily pull of kpp.net's repositories and registry files to PC-PRACOVNA (NFS allows automated SSH for one backup a day) |
 | [site/](site/README.md) | kppsite, the site generator in kpp: docs and library pages as static files (stage 1) |
-| [registry/layout.md](registry/layout.md), [registry/tree_hash.py](registry/tree_hash.py) | the hash-addressed store under https://kpp.net/registry/ and the reference tree hash that build.lock records |
+| [registry/tree_hash.py](registry/tree_hash.py) | a copy of kpp's reference tree hash, with which the backup checks every archive; CI fails when it is not kpp's |
 
 An earlier version of this directory held a self-hosted Forgejo kit for a rented VM. It was
-dropped when the hosting moved to NFS (git history: bbf5cf61).
+dropped when the hosting moved to NFS (git history: fadded0..d232b14).
+
+## Building and testing
+
+kppsite builds with kpp's latest release, which brings the official libraries it uses (json, markdown,
+html, url): `kpp --test` in [site/](site/README.md) runs its tests. CI
+([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on every push to master, every pull request
+and every night, with kpp's latest release (or the one a run by hand names): on Linux and on Windows,
+kppsite's tests and a run over kpp's repository with the fixture registry, which must write the
+fixture's library pages; its tests built for FreeBSD 14.3, NFS's system, then run in a FreeBSD VM; kpp's
+code style; and the check that registry/tree_hash.py is kpp's. The nightly run is what notices a kpp
+release that breaks kppsite, which kpp's own CI tested until the move.
 
 ## What kovarex provides or does by hand
 No thread can do these: they need his NFS account, his keys or his answers.
@@ -51,3 +75,7 @@ No thread can do these: they need his NFS account, his keys or his answers.
    5. Is SQLite's file locking safe on the site's storage?
 5. **Monthly cost**: about $5 to $9: membership up to $5, the site $1.50, and storage at $1 a GiB.
    Bandwidth is not billed at present.
+
+## Licence
+
+Apache License 2.0 with LLVM Exceptions, as kpp: [LICENSE](LICENSE).

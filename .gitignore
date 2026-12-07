@@ -1,0 +1,3 @@
+# What kpp writes in a project's directory: its builds, and each person's settings beside build.kpp.
+build/
+*.user
