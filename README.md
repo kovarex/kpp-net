@@ -55,7 +55,7 @@ run by hand names): on Linux and on Windows, both projects' tests and a run of k
 repository with the fixture registry, which must write the fixture's library pages; their tests built for
 FreeBSD 14.3, NFS's system, then run in a FreeBSD VM, and registry.cgi built for it (the artifact
 registry-cgi-freebsd); on Linux, registry/e2e/run.sh, registry.cgi under Apache with the zlib and minizip
-ports published to it, once kpp's release publishes over HTTPS; kpp's code style; and the check that
+ports published to it over HTTPS (kpp 0.2.2260 or later); kpp's code style; and the check that
 registry/tree_hash.py is kpp's. The nightly run is what notices a kpp release that breaks them.
 
 ## What kovarex provides or does by hand

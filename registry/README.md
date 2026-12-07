@@ -73,4 +73,4 @@ step 7).
   NFS's: the CGI program runs as the web server's user and the admin's commands as another user of its group. kpp
   publish sends the zlib and minizip ports to it over HTTPS; then come the refusals, a program built from the
   registry, kpp update to a new revision, a build into an empty cache and one with the server stopped (12 s). It
-  needs a kpp that publishes over HTTPS (kpp's pull request #234).
+  needs kpp 0.2.2260 or later, which publishes over HTTPS.

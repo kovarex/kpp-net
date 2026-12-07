@@ -8,7 +8,7 @@
 #
 # usage: e2e/run.sh KPP ZLIB MINIZIP
 #   As root on Linux (it adds the user kppadmin), with Debian's or Ubuntu's apache2, openssl, curl and ssh-keygen. KPP
-#   builds registry.cgi, publishes and builds the program (with https registries: kpp 0.2.2230 or later); ZLIB and
+#   builds registry.cgi, publishes and builds the program (with https registries: kpp 0.2.2260 or later); ZLIB and
 #   MINIZIP are checkouts of github.com/kovarex/kpp-zlib and kpp-minizip, copied, never changed. Apache listens on
 #   PORT (8443); KEEP=1 keeps the work directory.
 set -eu

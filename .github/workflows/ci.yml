@@ -112,9 +112,10 @@ jobs:
         working-directory: registry
         run: kpp --no-server --test
 
-      # registry.cgi end to end (registry/e2e/run.sh, as root: it adds a user and runs Ubuntu's
-      # apache2): kpp publish sends the ports' masters to it over HTTPS, and a program builds from it. It needs a kpp that publishes over HTTPS, which kpp --help shows; with an older one
-      # the step says so in the summary and passes.
+      # registry.cgi end to end (registry/e2e/run.sh, as root: it adds a user and runs Ubuntu's apache2): kpp publish
+      # sends the ports' masters to it over HTTPS, and a program builds from it. It needs kpp 0.2.2260 or later, which
+      # publishes over HTTPS (kpp --help shows it); with an older kpp, which a run by hand may name, the step says so in
+      # the summary and passes.
       - uses: actions/checkout@v4
         with:
           repository: kovarex/kpp-zlib

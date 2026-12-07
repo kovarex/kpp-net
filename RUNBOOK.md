@@ -26,8 +26,8 @@ The design is in kpp's
      ```
 2. **The library registry**: step 7 below. registry.cgi built on PC-PRACOVNA and uploaded, its two
    directories set up, you added as its admin with your key, then zlib's and minizip's first
-   releases published with that key. It needs a kpp release that publishes over HTTPS (`kpp --help`
-   shows `kpp publish (--registry URL | --store DIR)`; kpp's pull request #234).
+   releases published with that key. It needs kpp 0.2.2260 or later, which publishes over HTTPS
+   (`kpp --help` shows `kpp publish (--registry URL | --store DIR)`).
 3. **CI's key for publishing**: step 8 below. It sets the secret `KPP_NET_SSH_KEY` and the
    variables `KPP_NET_SSH` (`kpp_kovarex@ssh.<host>.nearlyfreespeech.net`) and
    `KPP_NET_KNOWN_HOSTS`. CI publishes kpp's packages and the SDL3 mirror from then on.
@@ -116,8 +116,8 @@ ruleset; the merge button is left alone by convention.
 https://kpp.net/registry/ serves as static files ([registry/README.md](registry/README.md)). This
 step needs step 1's checks (SSH works, CGI runs), https://kpp.net served over TLS (NFS manages a
 site's TLS by itself since 2024; otherwise the site panel's "Enable Automatic TLS"), and, on
-PC-PRACOVNA, a kpp that publishes over HTTPS: `kpp --help` shows
-`kpp publish (--registry URL | --store DIR)`.
+PC-PRACOVNA, kpp 0.2.2260 or later, which publishes over HTTPS (`kpp --version` names the version;
+`kpp --help` shows `kpp publish (--registry URL | --store DIR)`).
 
 1. **Build it** on PC-PRACOVNA, in a clone of this repository (`C:\kpp-net`, as in step 6):
    ```
