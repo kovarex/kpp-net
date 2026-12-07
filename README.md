@@ -28,7 +28,7 @@ kovarex's decisions (2026-10-31):
   "The libraries the game uses, on kpp.net").
 - (2026-12-07) kpp.net's service is a repository of its own, this one.
 
-The design, with what NFS offers and its sources, is in
+The design, with what NFS offers, is in
 [kpp's docs/library-registry.md](https://github.com/kovarex/kpp/blob/master/docs/library-registry.md),
 "Hosting on kpp.net". **Nothing here has been run against kpp.net.**
 

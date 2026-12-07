@@ -54,8 +54,8 @@ mkdir -p /home/private/git
 cd /home/private/git
 git init --bare --initial-branch=master kpp.git
 ```
-`registry-index.git` comes when the first library is published, and `libraries/<name>.git` only
-when a library leaves `kpp.git` (kpp's docs/library-registry.md, "Git"). factorio-in-kpp is **not** put
+`libraries/<name>.git` comes only when a library leaves `kpp.git` (kpp's docs/library-registry.md,
+"Git"). factorio-in-kpp is **not** put
 on kpp.net: it stays private on GitHub (kovarex, 2026-11-01).
 
 From PC-PRACOVNA, fill it from the current GitHub repository (all branches and tags):
