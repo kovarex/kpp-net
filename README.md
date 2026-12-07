@@ -36,6 +36,7 @@ The design, with what NFS offers, is in
 | Path | What |
 |---|---|
 | [RUNBOOK.md](RUNBOOK.md) | the steps, in order, with who does each |
+| [deploy/kpp-deploy.conf](deploy/kpp-deploy.conf) | kpp.net's values for kpp's kpp-deploy.sh, which installs kpp-net's latest release on kpp.net: CI builds every master that passes into one |
 | [git/post-receive](git/post-receive) | the hook on kpp.net that pushes every update to GitHub (if NFS allows outbound connections) |
 | [backup/pull-backup.ps1](backup/pull-backup.ps1) | the daily pull of kpp.net's repositories and registry files to PC-PRACOVNA (NFS allows automated SSH for one backup a day) |
 | [site/](site/README.md) | kppsite, the site generator in kpp: kpp's readme as the front page, docs and library pages as static files (stage 1) |

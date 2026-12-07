@@ -24,10 +24,11 @@ The design is in kpp's
      printf 'Content-Type: text/plain\r\n\r\n'
      uname -a
      ```
-2. **The library registry**: step 7 below. registry.cgi built on PC-PRACOVNA and uploaded, its two
-   directories set up, you added as its admin with your key, then zlib's and minizip's first
-   releases published with that key. It needs kpp 0.2.2260 or later, which publishes over HTTPS
-   (`kpp --help` shows `kpp publish (--registry URL | --store DIR)`).
+2. **The library registry**: step 7 below. kpp's deploy script fetched once, registry.cgi installed
+   with it from kpp-net's latest release, its two directories set up, you added as its admin with
+   your key, then zlib's and minizip's first releases published with that key. Publishing needs kpp
+   0.2.2260 or later, which publishes over HTTPS (`kpp --help` shows
+   `kpp publish (--registry URL | --store DIR)`).
 3. **CI's key for publishing**: step 8 below. It sets the secret `KPP_NET_SSH_KEY` and the
    variables `KPP_NET_SSH` (`kpp_kovarex@ssh.<host>.nearlyfreespeech.net`) and
    `KPP_NET_KNOWN_HOSTS`. CI publishes kpp's packages and the SDL3 mirror from then on.
@@ -42,8 +43,8 @@ schedules them.
   with proxies; no PHP).
 - Its aliases are `kpp.net` and `www.kpp.net`.
 - The SSH login is `kpp_kovarex`.
-- Still to check: that https://kpp.net serves over TLS, and that your Ed25519 key is in the member
-  keychain (Profile > SSH keys).
+- https://kpp.net serves over TLS (2026-12-07: HTTP/2, 403 while the web root is empty). Still to
+  check: that your Ed25519 key is in the member keychain (Profile > SSH keys).
 
 ## 2. What the realm has (kovarex, over SSH)
 ```sh
@@ -115,26 +116,41 @@ ruleset; the merge button is left alone by convention.
 `registry.cgi` takes the releases that `kpp publish` sends and writes them into the store, which
 https://kpp.net/registry/ serves as static files ([registry/README.md](registry/README.md)). This
 step needs step 1's checks (SSH works, CGI runs), https://kpp.net served over TLS (NFS manages a
-site's TLS by itself since 2024; otherwise the site panel's "Enable Automatic TLS"), and, on
-PC-PRACOVNA, kpp 0.2.2260 or later, which publishes over HTTPS (`kpp --version` names the version;
-`kpp --help` shows `kpp publish (--registry URL | --store DIR)`).
+site's TLS by itself since 2024; otherwise the site panel's "Enable Automatic TLS"), and, on the
+computer you publish from, kpp 0.2.2260 or later, which publishes over HTTPS (`kpp --version` names
+the version; `kpp --help` shows `kpp publish (--registry URL | --store DIR)`).
 
-1. **Build it** on PC-PRACOVNA, in a clone of this repository (`C:\kpp-net`, as in step 6):
-   ```
-   cd C:\kpp-net\registry
-   kpp --test
-   kpp --target freebsd --release
-   ```
-   `kpp --test` runs its 29 tests. The second command makes `build\release\registry`, a static
-   FreeBSD 14.3 program of about 1.2 MB (kpp's package carries FreeBSD's sysroot).
-2. **Upload it**:
-   ```
-   scp build\release\registry kpp_kovarex@ssh.<host>.nearlyfreespeech.net:/home/public/registry.cgi
-   ```
-3. **Set it up**, over SSH (`ssh kpp_kovarex@ssh.<host>.nearlyfreespeech.net`):
+Nothing is built on kpp.net: kpp does not run on FreeBSD, it only builds for it. kpp-net's CI builds
+registry.cgi for FreeBSD 14.3 from every master that passes, installs it in a FreeBSD VM with kpp's
+deploy script, and publishes it as the GitHub release `kpp-net-<run>` (`kpp-net-site.tar.gz`).
+kpp's [tools/deploy/kpp-deploy.sh](https://github.com/kovarex/kpp/blob/master/tools/deploy/kpp-deploy.sh),
+run by hand on kpp.net, installs it, as on gorating.com (kpp's docs/build.md, "Deploying a kpp web
+app").
+
+1. **The deploy script**, once, over SSH (`ssh kpp_kovarex@ssh.<host>.nearlyfreespeech.net`):
    ```sh
    freebsd-version
-   chmod 755 /home/public/registry.cgi
+   fetch -o /home/protected/kpp-deploy.sh https://raw.githubusercontent.com/kovarex/kpp/master/tools/deploy/kpp-deploy.sh
+   fetch -o /home/protected/kpp-deploy.conf https://raw.githubusercontent.com/kovarex/kpp-net/master/deploy/kpp-deploy.conf
+   sh /home/protected/kpp-deploy.sh --status
+   ```
+   - `freebsd-version` must say 14 or later, since registry.cgi is built for 14.3. With 13, stop
+     here and tell the coordinator.
+   - [deploy/kpp-deploy.conf](deploy/kpp-deploy.conf) is kpp.net's values, which kpp-deploy.sh
+     reads from beside itself: kpp-net's releases, `/home/public/registry.cgi`, no database and no
+     configuration file.
+   - `--status` must say `installed: none` and `migrations: none (kpp-net has no database)`.
+     Anything else means an older kpp-deploy.sh: fetch it again.
+2. **Install registry.cgi**:
+   ```sh
+   sh /home/protected/kpp-deploy.sh
+   ```
+   It downloads kpp-net's latest release and its SHA-256 from GitHub, checks it, puts
+   `/home/public/registry.cgi` in place with mode 755, runs it once as the web server would
+   (`/registry.cgi` must answer 200), and ends with `deploy: done: kpp-net-<run>`. A failure says
+   what to do and leaves the site as it was.
+3. **Set it up**, once:
+   ```sh
    mkdir /home/public/registry /home/protected/registry
    chgrp web /home/public/registry /home/protected/registry
    chmod 775 /home/public/registry /home/protected/registry
@@ -142,8 +158,6 @@ PC-PRACOVNA, kpp 0.2.2260 or later, which publishes over HTTPS (`kpp --version` 
    /home/public/registry.cgi maintainer kovarex --email <your email> --key "<your public key>" --admin
    /home/public/registry.cgi show kovarex
    ```
-   - `freebsd-version` must say 14 or later, since registry.cgi is built for 14.3. With 13, stop
-     here and tell the coordinator.
    - registry.cgi runs as NFS's user `web`, so the two directories belong to the group `web`, which
      you are in, and are group-writable, as
      [NFS's FAQ](https://faq.nearlyfreespeech.net/section/programming/writingfiles) has it for what
@@ -155,9 +169,10 @@ PC-PRACOVNA, kpp 0.2.2260 or later, which publishes over HTTPS (`kpp --version` 
      https://kpp.net/registry.cgi/publish) and its `.htaccess` (kpp's
      [kppnet/registry/layout.md](https://github.com/kovarex/kpp/blob/master/kppnet/registry/layout.md)),
      and the accounts' `maintainers/` and `names/`.
-   - `<your public key>` is the whole line of `%USERPROFILE%\.ssh\id_ed25519.pub` on PC-PRACOVNA
-     (`ssh-keygen -t ed25519` makes the pair if there is none), since kpp publish signs with
-     `~/.ssh/id_ed25519` (or `--key FILE`). For another computer you publish from,
+   - `<your public key>` is the whole line of `~/.ssh/id_ed25519.pub` on the computer you publish
+     from (`%USERPROFILE%\.ssh\id_ed25519.pub` on Windows; `ssh-keygen -t ed25519` makes the pair if
+     there is none), since kpp publish signs with `~/.ssh/id_ed25519` (or `--key FILE`). For another
+     computer you publish from,
      `/home/public/registry.cgi maintainer kovarex --key "<its public key>"` adds its key. Your email
      stays in the accounts, which are not served. `--admin` marks kpp.net's admin, whom yanks and
      owner changes will need; nothing checks it yet.
@@ -167,8 +182,8 @@ PC-PRACOVNA, kpp 0.2.2260 or later, which publishes over HTTPS (`kpp --version` 
      `Cache-Control: public, max-age=60`. A 500 means NFS's Apache refuses the `.htaccess`'s `<If>`
      or `Header` lines: tell the coordinator.
    - https://kpp.net/registry/archives/ answers 403 (no listing).
-5. **The first releases**, on PC-PRACOVNA: zlib's and minizip's first revisions, whose trees the
-   game's build.lock names. In a folder of your choice:
+5. **The first releases**, on the computer whose key step 3 added: zlib's and minizip's first
+   revisions, whose trees the game's build.lock names. In a folder of your choice:
    ```
    git clone https://github.com/kovarex/kpp-zlib
    git clone https://github.com/kovarex/kpp-minizip
@@ -176,7 +191,7 @@ PC-PRACOVNA, kpp 0.2.2260 or later, which publishes over HTTPS (`kpp --version` 
    git checkout 4234738
    kpp publish --registry https://kpp.net/registry/
    git checkout master
-   cd ..\kpp-minizip
+   cd ../kpp-minizip
    git checkout 879bba9
    kpp publish --registry https://kpp.net/registry/
    git checkout master
@@ -210,11 +225,15 @@ Without these settings it skips kpp.net and says so.
    mirrors the SDL3 zip: actions/cache keeps it, 2026-11-08.)
 
 ## Running it
-- **A new registry.cgi:** build and test it as in step 7, then upload it beside the old one and move
-  it over it, so that no request runs a half-copied program:
-  `scp build\release\registry kpp_kovarex@ssh.<host>.nearlyfreespeech.net:/home/public/registry.cgi.next`,
-  then over SSH
-  `chmod 755 /home/public/registry.cgi.next && mv /home/public/registry.cgi.next /home/public/registry.cgi`.
+- **A new version:** every master of this repository that passes CI becomes the release
+  `kpp-net-<run>`. Over SSH, `sh /home/protected/kpp-deploy.sh` installs the latest one, and
+  `sh /home/protected/kpp-deploy.sh kpp-net-<run>` an older one. It renames the new registry.cgi over
+  the old one in one step, so no request runs a half-copied program, and puts the old one back by
+  itself when the new one fails its smoke test. `--status` names the installed release, and
+  `--rollback` puts the one before it back. A deploy never touches the store or the accounts.
+- **A new kpp-deploy.sh:** when kpp's tools/deploy changes, fetch it again as in step 7.
+- **Without GitHub:** `sh /home/protected/kpp-deploy.sh --from FILE` installs a package built
+  elsewhere, with `FILE.sha256` beside it, as ci.yml's package job makes it.
 - **Realm upgrades:** NFS's "late" setting upgrades about every six months. Before switching, run
   the site's kpp programs (stage 2 on) against the upcoming realm, unless they are statically
   linked.
