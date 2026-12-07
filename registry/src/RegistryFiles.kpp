@@ -1,0 +1,75 @@
+// The registry's files: read whole, written whole through a temporary file and a rename, so that a reader (Apache
+// serving the store) sees the old file or the new one, never a part.
+
+std::String registryReadFile(const std::String& path)
+{
+  FILE* file = fopen(path.c_str(), "rb");
+  if (!file)
+    throw RegistryError(500, std::toString("cannot read ", path));
+  std::String text;
+  char buffer[65536];
+  while (true)
+  {
+    usize n = fread(buffer, 1, 65536, file);
+    if (n == 0)
+      break;
+    text << std::StringView(buffer, n);
+  }
+  bool failed = ferror(file) != 0;
+  fclose(file);
+  if (failed)
+    throw RegistryError(500, std::toString("cannot read ", path));
+  return text;
+}
+
+bool registryIsFile(const std::String& path) { return std::filesystem::is_regular_file(std::filesystem::path(path)); }
+
+// The file written whole, its directories made first: into path.partial, then renamed over path.
+void registryWriteFile(const std::String& path, std::StringView content)
+{
+  std::filesystem::path target(path);
+  std::filesystem::create_directories(target.parent_path());
+  std::String partial = path + ".partial";
+  FILE* file = fopen(partial.c_str(), "wb");
+  if (!file)
+    throw RegistryError(500, std::toString("cannot write ", partial));
+  bool written = fwrite(content.data(), 1, content.size(), file) == usize(content.size());
+  if (fclose(file) != 0 || !written)
+    throw RegistryError(500, std::toString("cannot write ", partial));
+  std::ErrorCode ec;
+  std::filesystem::rename(std::filesystem::path(partial), target, ec);
+  if (ec)
+    throw RegistryError(500, std::toString("cannot rename ", partial, " to ", path, ": ", ec.message()));
+}
+
+// A line added at the end of the file, in one write (the log, which is only ever added to).
+void registryAppendLine(const std::String& path, std::StringView line)
+{
+  std::filesystem::create_directories(std::filesystem::path(path).parent_path());
+  FILE* file = fopen(path.c_str(), "ab");
+  if (!file)
+    throw RegistryError(500, std::toString("cannot append to ", path));
+  std::String text = std::String(line) + "\n";
+  bool written = fwrite(text.data(), 1, text.size(), file) == usize(text.size());
+  if (fclose(file) != 0 || !written)
+    throw RegistryError(500, std::toString("cannot append to ", path));
+}
+
+// The time now in UTC, as the store writes times: 2026-12-07T14:02:38Z, or with format's fields ("%Y-%m").
+std::String registryUtcNow(const char* format)
+{
+  time_t now = time(nullptr);
+  char text[64];
+  strftime(text, 64, format, gmtime(&now));
+  return std::String(text);
+}
+
+// An object on one line, members in their order, as kpp writes the store's log: {"time": "...", "revision": 1}.
+std::String registryOneLine(const json::JsonValue& object)
+{
+  std::String line = "{";
+  for (i32 i = 0; i < object.size(); ++i)
+    line << (i == 0 ? "" : ", ") << json::writeJson(json::JsonValue(object.keys[i])) << ": " << json::writeJson(object.items[i]);
+  line << "}";
+  return line;
+}

@@ -1,0 +1,299 @@
+// A release as kpp publish sends it: the fields of its index entry that its build.kpp gives (kppnet/registry/layout.md
+// in kpp), each checked for its form, as kpp publish checks them. The archive's files are checked against it by
+// checkFiles; the rest of the entry (where the archive is, its SHA-256, when, by whom) is the registry's own.
+struct RegistryRelease
+{
+  // The release in the JSON kpp publish sends; a field missing, of the wrong form, or one the registry does not
+  // know throws RegistryError (400).
+  static RegistryRelease read(const json::JsonValue& j)
+  {
+    if (!j.isObject())
+      throw RegistryError(400, "the release is not a JSON object");
+    static const char* known[] = {"name", "version", "revision", "tree", "kpp", "license", "targets", "unscoped",
+                                  "dependencies", "options", "summary", "homepage", "repository", "authors", "upstream",
+                                  "converter", "breaking"};
+    for (const std::String& key : j.keys)
+    {
+      bool found = false;
+      for (const char* k : known)
+        found = found || key == std::StringView(k);
+      if (!found)
+        throw RegistryError(400, std::toString("the release has the field \"", key,
+                                               "\", which kpp.net does not know: is this kpp newer than the registry?"));
+    }
+    RegistryRelease r;
+    r.name = registryString(j, "name", 48);
+    if (!registryName(r.name))
+      throw RegistryError(400, std::toString(r.name, " is no registry name: lowercase letters, digits and _, ",
+                                             "starting with a letter, 2 to 48 characters"));
+    r.version = registryString(j, "version", 32);
+    if (!registryVersion(r.version, 3, r.numbers) || std::count(r.version.begin(), r.version.end(), '.') != 2)
+      throw RegistryError(400, std::toString("the version \"", r.version,
+                                             "\" is not major.minor.patch, numbers without leading zeros"));
+    const json::JsonValue* revision = j.find("revision");
+    if (!revision || !revision->isInteger() || revision->asInteger() < 0 || revision->asInteger() > 999999999)
+      throw RegistryError(400, "the release's revision is a number from 0 to 999999999");
+    r.revision = revision->asInteger();
+    r.tree = registryString(j, "tree", 128);
+    if (!registryTreeHash(r.tree))
+      throw RegistryError(400, "the release's tree is not a tree hash (sha256-tree: and 64 lowercase hex digits)");
+    r.fields = j;
+    r.check();
+    return r;
+  }
+
+  // The fields but the name, version, revision and tree: each of the form layout.md gives.
+  void check() const
+  {
+    const json::JsonValue* kpp = this.fields.find("kpp");
+    std::Vector<u64> numbers;
+    if (kpp && !kpp->isNull() && (!kpp->isString() || !registryVersion(kpp->asString(), 3, numbers)))
+      throw RegistryError(400, "the release's kpp is the lowest kpp it builds with, a version, or null");
+    std::String license = registryString(this.fields, "license", 512);
+    if (!registrySpdx(license))
+      throw RegistryError(400, std::toString("the license \"", license, "\" is not an SPDX expression (MIT, Zlib AND Apache-2.0 ",
+                                             "WITH LLVM-exception)"));
+    if (const json::JsonValue* targets = this.fields.find("targets"))
+    {
+      if (!targets->isArray() || targets->size() == 0)
+        throw RegistryError(400, "the release's targets are a list of platforms");
+      for (i32 i = 0; i < targets->size(); ++i)
+      {
+        const json::JsonValue& t = (*targets)[i];
+        std::StringView name = t.isString() ? std::StringView(t.asString()) : std::StringView();
+        if (name != "windows" && name != "linux" && name != "mac" && name != "freebsd" && name != "ios")
+          throw RegistryError(400, "a release's target is windows, linux, mac, freebsd or ios");
+      }
+    }
+    for (const char* flag : {"unscoped", "breaking"})
+      if (const json::JsonValue* value = this.fields.find(flag); value && !value->isBool())
+        throw RegistryError(400, std::toString("the release's ", flag, " is true or false"));
+    this.checkDependencies();
+    this.checkOptions();
+    if (this.fields.find("summary"))
+      registryString(this.fields, "summary", 300);
+    for (const char* url : {"homepage", "repository"})
+      if (this.fields.find(url) && !registryHttpsUrl(registryString(this.fields, url, 2048)))
+        throw RegistryError(400, std::toString("the release's ", url, " is an https:// URL"));
+    if (const json::JsonValue* authors = this.fields.find("authors"))
+    {
+      if (!authors->isArray() || authors->size() > 64)
+        throw RegistryError(400, "the release's authors are a list of up to 64 names");
+      for (i32 i = 0; i < authors->size(); ++i)
+        if (!(*authors)[i].isString() || !registryLine((*authors)[i].asString(), 200))
+          throw RegistryError(400, "an author is one line of up to 200 bytes");
+    }
+    if (const json::JsonValue* upstream = this.fields.find("upstream"))
+    {
+      if (!upstream->isObject() || upstream->size() != 4)
+        throw RegistryError(400, "the release's upstream is {\"name\", \"version\", \"url\", \"sha256\"}");
+      registryString(*upstream, "name", 200);
+      registryString(*upstream, "version", 200);
+      if (!registryHttpsUrl(registryString(*upstream, "url", 2048)))
+        throw RegistryError(400, "the release's upstream url is an https:// URL");
+      std::String sha = registryString(*upstream, "sha256", 64);
+      if (sha.size() != 64 || !registryHexDigits(sha))
+        throw RegistryError(400, "the release's upstream sha256 is 64 lowercase hex digits");
+    }
+    if (this.fields.find("converter") && !registryVersion(registryString(this.fields, "converter", 32), 3, numbers))
+      throw RegistryError(400, "the release's converter is the version of the kpp whose converter wrote it");
+  }
+
+  void checkDependencies() const
+  {
+    const json::JsonValue* list = this.fields.find("dependencies");
+    if (!list)
+      return;
+    if (!list->isArray() || list->size() > 256)
+      throw RegistryError(400, "the release's dependencies are a list of up to 256 libraries");
+    for (i32 i = 0; i < list->size(); ++i)
+    {
+      const json::JsonValue& d = (*list)[i];
+      if (!d.isObject() || d.size() > 2 || (d.size() == 2 && !d.find("min")))
+        throw RegistryError(400, "a dependency is {\"name\", \"min\"}, min left out when there is none");
+      if (!registryName(registryString(d, "name", 48)))
+        throw RegistryError(400, "a dependency's name is a registry name");
+      std::Vector<u64> numbers;
+      if (d.find("min") && !registryVersion(registryString(d, "min", 32), 3, numbers))
+        throw RegistryError(400, "a dependency's min is a version (1.4, 1.3.2)");
+    }
+  }
+
+  void checkOptions() const
+  {
+    const json::JsonValue* list = this.fields.find("options");
+    if (!list)
+      return;
+    if (!list->isArray() || list->size() > 256)
+      throw RegistryError(400, "the release's options are a list of up to 256");
+    for (i32 i = 0; i < list->size(); ++i)
+    {
+      const json::JsonValue& o = (*list)[i];
+      if (!o.isObject())
+        throw RegistryError(400, "an option is {\"name\", \"type\", \"default\" or \"required\", \"description\"}");
+      for (const std::String& key : o.keys)
+        if (key != "name" && key != "type" && key != "default" && key != "required" && key != "values" && key != "description")
+          throw RegistryError(400, std::toString("an option has the field \"", key, "\", which kpp.net does not know"));
+      if (!registryIdentifier(registryString(o, "name", 64)))
+        throw RegistryError(400, "an option's name is an identifier");
+      std::String type = registryString(o, "type", 16);
+      if (type != "bool" && type != "int" && type != "string")
+        throw RegistryError(400, "an option's type is bool, int or string");
+      const json::JsonValue* given = o.find("default");
+      const json::JsonValue* required = o.find("required");
+      if ((given == nullptr) == (required == nullptr) || (required && !(required->isBool() && required->asBool())))
+        throw RegistryError(400, "an option has a default or is \"required\": true, one of the two");
+      if (given && (type == "bool" ? !given->isBool() : type == "int" ? !given->isInteger() : !given->isString()))
+        throw RegistryError(400, "an option's default is a value of its type");
+      if (const json::JsonValue* values = o.find("values"))
+      {
+        if (!values->isArray() || values->size() > 256 || type != "string")
+          throw RegistryError(400, "a string option's values are a list of up to 256 strings");
+        for (i32 v = 0; v < values->size(); ++v)
+          if (!(*values)[v].isString() || !registryLine((*values)[v].asString(), 200))
+            throw RegistryError(400, "a string option's value is one line of up to 200 bytes");
+      }
+      registryString(o, "description", 1000);
+    }
+  }
+
+  // The text the maintainer signed (layout.md, ".sig"): its name, version, revision and tree hash, a line each.
+  std::String signedText() const
+  {
+    return std::toString("kpp release 1\nname ", this.name, "\nversion ", this.version, "\nrevision ", this.revision, "\ntree ",
+                         this.tree, "\n");
+  }
+
+  // The release's entry in index/NAME.json, its fields in layout.md's order.
+  json::JsonValue entry(std::StringView archive, std::StringView archiveSha256, i64 size, std::StringView published,
+                        std::StringView publisher, std::StringView signature) const
+  {
+    json::JsonValue e = json::JsonValue::object();
+    e.set("version", this.version);
+    e.set("revision", this.revision);
+    e.set("tree", this.tree);
+    e.set("archive", archive);
+    e.set("archive_sha256", archiveSha256);
+    e.set("size", size);
+    const json::JsonValue* kpp = this.fields.find("kpp");
+    e.set("kpp", kpp ? *kpp : json::JsonValue());
+    e.set("license", this.fields["license"]);
+    for (const char* field : {"targets"})
+      if (const json::JsonValue* value = this.fields.find(field))
+        e.set(field, *value);
+    const json::JsonValue* unscoped = this.fields.find("unscoped");
+    e.set("unscoped", unscoped ? *unscoped : json::JsonValue(false));
+    for (const char* field : {"dependencies", "options"})
+    {
+      const json::JsonValue* value = this.fields.find(field);
+      e.set(field, value ? *value : json::JsonValue::array());
+    }
+    for (const char* field : {"summary", "homepage", "repository", "authors", "upstream", "converter"})
+      if (const json::JsonValue* value = this.fields.find(field))
+        e.set(field, *value);
+    if (this.breaking())
+      e.set("breaking", true);
+    e.set("published", published);
+    e.set("publisher", publisher);
+    e.set("signature", signature);
+    e.set("checks", json::JsonValue::array());
+    e.set("yanked", json::JsonValue());
+    return e;
+  }
+
+  bool breaking() const
+  {
+    const json::JsonValue* b = this.fields.find("breaking");
+    return b && b->asBool();
+  }
+
+  std::String shown() const { return std::toString(this.name, " ", this.version, "#", this.revision); }
+
+  std::String name;
+  std::String version;
+  std::Vector<u64> numbers;
+  i64 revision = 0;
+  std::String tree;
+  json::JsonValue fields; // as sent, every field checked
+};
+
+// The string field of an object, of at most `most` bytes on one line; missing or of another type throws.
+std::String registryString(const json::JsonValue& object, const char* field, u64 most)
+{
+  const json::JsonValue* value = object.find(field);
+  if (!value || !value->isString())
+    throw RegistryError(400, std::toString("the release has no \"", field, "\" string where kpp.net needs one"));
+  if (!registryLine(value->asString(), most))
+    throw RegistryError(400, std::toString("the release's ", field, " is not one line of up to ", most, " bytes"));
+  return value->asString();
+}
+
+// A C identifier: letters, digits and _, not starting with a digit.
+bool registryIdentifier(std::StringView text)
+{
+  if (text.empty() || registryDigit(text[0]))
+    return false;
+  for (char c : text)
+    if (!registryLower(c) && !(c >= 'A' && c <= 'Z') && !registryDigit(c) && c != '_')
+      return false;
+  return true;
+}
+
+// What a release holds (kpp's Release.cpp, ReleaseFiles): build.kpp and a licence text at its top; no part of a path
+// starting with a dot; nothing kpp publish leaves out at the top (build/, libraries/, build.kpp.user, build.lock); no
+// prebuilt binary (library-registry.md, "C dependencies").
+void registryCheckFiles(const std::Vector<RegistryFile>& files)
+{
+  bool buildKpp = false;
+  bool licence = false;
+  for (const RegistryFile& f : files)
+  {
+    std::StringView path = f.path;
+    u64 slash = path.find('/');
+    std::StringView top = slash == std::StringView::npos ? path : path.substr(0, slash);
+    buildKpp = buildKpp || path == "build.kpp";
+    std::String lower = registryLowerCase(path);
+    bool atTop = slash == std::StringView::npos;
+    if (atTop && (lower.startsWith("license") || lower.startsWith("licence") || lower.startsWith("copying")))
+      licence = true;
+    if (path[0] == '.' || path.find("/.") != std::StringView::npos)
+      throw RegistryError(400, std::toString("the release holds ", path,
+                                             ", and kpp publish leaves out every name that starts with a dot"));
+    if (top == "build" || top == "libraries" || path == "build.kpp.user" || path == "build.lock")
+      throw RegistryError(400, std::toString("the release holds ", path, ", which kpp publish leaves out"));
+    if (registryPrebuilt(lower))
+      throw RegistryError(400, std::toString(path, " is a prebuilt binary, which a release does not hold: it is source"));
+  }
+  if (!buildKpp)
+    throw RegistryError(400, "the release has no build.kpp at its top");
+  if (!licence)
+    throw RegistryError(400, "a release holds the library's licence text, and this one has no LICENSE, LICENCE or COPYING "
+                             "file at its top");
+}
+
+// An executable, a shared or static library, an object or a debugger's database, by its name in lower case.
+bool registryPrebuilt(std::StringView path)
+{
+  u64 slash = path.rfind('/');
+  std::StringView name = slash == std::StringView::npos ? path : path.substr(slash + 1);
+  for (const char* ending : {".exe", ".dll", ".so", ".dylib", ".lib", ".a", ".o", ".obj", ".pdb", ".ilk", ".exp"})
+  {
+    std::StringView e = ending;
+    if (name.size() > e.size() && name.substr(name.size() - e.size()) == e)
+      return true;
+  }
+  return name.find(".so.") != std::StringView::npos;
+}
+
+// The manifest of the files (tree_hash.py's): sorted by their paths' bytes, a line each, "<sha256> <size> <path>\n".
+std::String registryManifest(std::Vector<RegistryFile>& files)
+{
+  std::sort(files.begin(), files.end(),
+            [](const RegistryFile& a, const RegistryFile& b) { return registryBytesBefore(a.path, b.path); });
+  std::String manifest;
+  for (const RegistryFile& f : files)
+    manifest << sha256::sha256(f.content).hex() << " " << i64(f.content.size()) << " " << f.path << "\n";
+  return manifest;
+}
+
+std::String registryTreeOf(std::StringView manifest) { return "sha256-tree:" + sha256::sha256(manifest).hex(); }

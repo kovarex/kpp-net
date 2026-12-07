@@ -1,0 +1,51 @@
+// Who may publish a library (library-registry.md, "How it fits together"): its maintainers, some of them its owners,
+// who also add and remove maintainers. Whoever first publishes a name owns it. The accounts directory keeps each in
+// names/NAME.json.
+struct RegistryOwners
+{
+  static RegistryOwners read(const json::JsonValue& j)
+  {
+    RegistryOwners o;
+    o.name = j["name"].asString();
+    for (i32 i = 0; i < j["owners"].size(); ++i)
+      o.owners.push_back(j["owners"][i].asString());
+    for (i32 i = 0; i < j["maintainers"].size(); ++i)
+      o.maintainers.push_back(j["maintainers"][i].asString());
+    return o;
+  }
+
+  json::JsonValue json() const
+  {
+    json::JsonValue j = json::JsonValue::object();
+    j.set("name", this.name);
+    json::JsonValue owners = json::JsonValue::array();
+    for (const std::String& o : this.owners)
+      owners.push(o);
+    j.set("owners", owners);
+    json::JsonValue maintainers = json::JsonValue::array();
+    for (const std::String& m : this.maintainers)
+      maintainers.push(m);
+    j.set("maintainers", maintainers);
+    return j;
+  }
+
+  bool maintains(std::StringView maintainer) const
+  {
+    for (const std::String& m : this.maintainers)
+      if (m == maintainer)
+        return true;
+    return false;
+  }
+
+  std::String list() const
+  {
+    std::String out;
+    for (const std::String& m : this.maintainers)
+      out << (out.empty() ? "" : ", ") << m;
+    return out;
+  }
+
+  std::String name;
+  std::Vector<std::String> owners;      // each also a maintainer
+  std::Vector<std::String> maintainers;
+};

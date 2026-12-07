@@ -1,0 +1,70 @@
+// A signature as ssh-keygen -Y sign writes it (OpenSSH's PROTOCOL.sshsig), checked as ssh-keygen -Y verify checks it,
+// for Ed25519 keys.
+struct SshSignature
+{
+  // The signature of an armored file: -----BEGIN SSH SIGNATURE-----, base64 lines, -----END SSH SIGNATURE-----.
+  static SshSignature parse(std::StringView armored)
+  {
+    std::StringView begin = "-----BEGIN SSH SIGNATURE-----";
+    std::StringView end = "-----END SSH SIGNATURE-----";
+    u64 start = armored.find(begin);
+    u64 stop = armored.find(end);
+    if (start == std::StringView::npos || stop == std::StringView::npos || stop < start)
+      throw RegistryError(400, "the signature is not one ssh-keygen -Y sign writes (-----BEGIN SSH SIGNATURE-----)");
+    std::String encoded;
+    for (char c : armored.substr(start + begin.size(), stop - start - begin.size()))
+      if (c != '\n' && c != '\r' && c != ' ' && c != '\t')
+        encoded << c;
+    std::String blob;
+    if (!base64::tryBase64Decode(encoded, blob))
+      throw RegistryError(400, "the signature's text is not base64");
+    SshWire wire;
+    wire.data = blob;
+    wire.what = "the signature";
+    if (blob.size() < 6 || std::StringView(blob).substr(0, 6) != "SSHSIG")
+      throw RegistryError(400, "the signature does not start with SSHSIG");
+    wire.at = 6;
+    SshSignature s;
+    u32 version = wire.readU32();
+    if (version != 1)
+      throw RegistryError(400, std::toString("the signature is of version ", version, ", and kpp.net reads version 1"));
+    s.key = SshKey::fromBlob(wire.readString());
+    s.space = std::String(wire.readString());
+    if (!wire.readString().empty())
+      throw RegistryError(400, "the signature's reserved field is not empty");
+    s.hashAlgorithm = std::String(wire.readString());
+    if (s.hashAlgorithm != "sha512" && s.hashAlgorithm != "sha256")
+      throw RegistryError(400, std::toString("the signature hashes with ", s.hashAlgorithm, ", not sha512 or sha256"));
+    SshWire inner;
+    inner.data = wire.readString();
+    inner.what = "the signature";
+    if (!wire.done())
+      throw RegistryError(400, "the signature has bytes after its end");
+    if (inner.readString() != std::StringView(s.key.type))
+      throw RegistryError(400, "the signature is not of its key's type");
+    s.signature = std::String(inner.readString());
+    if (s.signature.size() != 64 || !inner.done())
+      throw RegistryError(400, "an Ed25519 signature is 64 bytes");
+    return s;
+  }
+
+  // Whether this is the key's signature over message in the namespace (the data PROTOCOL.sshsig signs: SSHSIG,
+  // the namespace, the reserved field, the hash algorithm and the message's hash).
+  bool verify(std::StringView expectedSpace, std::StringView message) const
+  {
+    if (std::StringView(this.space) != expectedSpace)
+      return false;
+    std::String hashed = this.hashAlgorithm == "sha512" ? sha512(message) : sha256::sha256(message).data();
+    std::String data = "SSHSIG";
+    sshWriteString(data, expectedSpace);
+    sshWriteString(data, "");
+    sshWriteString(data, this.hashAlgorithm);
+    sshWriteString(data, hashed);
+    return ed25519Verify(this.key.key, data, this.signature);
+  }
+
+  SshKey key;
+  std::String space;         // the namespace: kpp-release
+  std::String hashAlgorithm; // sha512 (ssh-keygen's) or sha256
+  std::String signature;     // the 64 bytes
+};

@@ -1,0 +1,58 @@
+// A maintainer's public key as OpenSSH writes it (id_ed25519.pub, authorized_keys): "ssh-ed25519 AAAA... comment".
+// kpp.net takes Ed25519 keys (library-registry.md, decision 9).
+struct SshKey
+{
+  // The key of an authorized_keys line: its type, its base64 blob, a comment after them.
+  static SshKey parse(std::StringView line)
+  {
+    std::StringView text = registryTrim(line);
+    u64 space = text.find(' ');
+    if (space == std::StringView::npos)
+      throw RegistryError(400,
+                          "a public key is a line \"ssh-ed25519 AAAA... comment\", as ssh-keygen writes it into id_ed25519.pub");
+    std::StringView type = text.substr(0, space);
+    std::StringView rest = registryTrim(text.substr(space + 1));
+    u64 end = rest.find(' ');
+    std::StringView encoded = end == std::StringView::npos ? rest : rest.substr(0, end);
+    std::String blob;
+    if (!base64::tryBase64Decode(encoded, blob))
+      throw RegistryError(400, "the public key's second word is not base64");
+    SshKey key = SshKey::fromBlob(blob);
+    if (key.type != type)
+      throw RegistryError(400, std::toString("the public key says ", type, " and its blob holds a ", key.type, " key"));
+    return key;
+  }
+
+  // The key of SSH's encoding of it: string "ssh-ed25519", string its 32 bytes.
+  static SshKey fromBlob(std::StringView blob)
+  {
+    SshWire wire;
+    wire.data = blob;
+    wire.what = "the public key";
+    SshKey key;
+    key.type = std::String(wire.readString());
+    if (key.type != "ssh-ed25519")
+      throw RegistryError(400, std::toString("a ", key.type, " key, and kpp.net takes Ed25519 keys (ssh-keygen -t ed25519)"));
+    key.key = std::String(wire.readString());
+    if (key.key.size() != 32 || !wire.done())
+      throw RegistryError(400, "an Ed25519 public key is 32 bytes");
+    key.blob = std::String(blob);
+    return key;
+  }
+
+  // As ssh-keygen -l shows it: SHA256: and the base64 of the blob's SHA-256, without its padding.
+  std::String fingerprint() const
+  {
+    std::String encoded = base64::base64Encode(sha256::sha256(this.blob).view());
+    while (!encoded.empty() && encoded[encoded.size() - 1] == '=')
+      encoded.pop_back();
+    return "SHA256:" + encoded;
+  }
+
+  // The line kpp.net keeps: the type and the blob, without the comment.
+  std::String line() const { return this.type + " " + base64::base64Encode(this.blob); }
+
+  std::String type; // ssh-ed25519
+  std::String key;  // the 32 bytes
+  std::String blob; // SSH's encoding of the key
+};

@@ -1,0 +1,273 @@
+// The registry's rules for names, versions, licences and paths (kpp's docs/library-registry.md and
+// kppnet/registry/layout.md), as kpp publish checks them before it sends a release.
+
+std::StringView registryTrim(std::StringView text)
+{
+  u64 start = 0;
+  u64 end = text.size();
+  while (start < end && (text[start] == ' ' || text[start] == '\t' || text[start] == '\r' || text[start] == '\n'))
+    ++start;
+  while (end > start && (text[end - 1] == ' ' || text[end - 1] == '\t' || text[end - 1] == '\r' || text[end - 1] == '\n'))
+    --end;
+  return text.substr(start, end - start);
+}
+
+bool registryLower(char c) { return c >= 'a' && c <= 'z'; }
+bool registryDigit(char c) { return c >= '0' && c <= '9'; }
+
+// A registry name (library-registry.md, "What a library is"): lowercase letters, digits and _, starting with a
+// letter, 2 to 48 characters; it is the library's scope qualifier (zlib::).
+bool registryName(std::StringView name)
+{
+  if (name.size() < 2 || name.size() > 48 || !registryLower(name[0]))
+    return false;
+  for (char c : name)
+    if (!registryLower(c) && !registryDigit(c) && c != '_')
+      return false;
+  return true;
+}
+
+// A name no library takes (library-registry.md, "Security and moderation"): kpp's own, the standard library's and
+// the configuration's scopes, the game's, and the words of the language, which cannot qualify a name.
+bool registryReservedName(std::StringView name)
+{
+  static const char* reserved[] = {
+    "kpp", "std", "stdlib", "config", "factorio", "wube", "alignas", "alignof", "and", "asm", "auto", "bool", "break",
+    "case", "catch", "char", "char8_t", "char16_t", "char32_t", "class", "concept", "const", "consteval", "constexpr",
+    "constinit", "const_cast", "continue", "co_await", "co_return", "co_yield", "decltype", "default", "delete", "do",
+    "double", "dynamic_cast", "else", "enum", "explicit", "export", "extern", "fallthrough", "false", "flags", "float",
+    "for", "friend", "goto", "if", "implicit", "import", "inline", "int", "long", "mutable", "namespace", "new",
+    "noexcept", "not", "nullptr", "operator", "or", "private", "protected", "public", "register", "reinterpret_cast",
+    "requires", "return", "short", "signed", "sizeof", "static", "static_assert", "static_cast", "struct", "suite",
+    "super", "switch", "template", "test", "this", "thread_local", "throw", "true", "try", "typedef", "typeid",
+    "typename", "union", "unsigned", "using", "virtual", "void", "volatile", "wchar_t", "when", "while", "i8", "i16",
+    "i32", "i64", "u8", "u16", "u32", "u64", "usize", "f32", "f64"};
+  for (const char* word : reserved)
+    if (name == std::StringView(word))
+      return true;
+  return false;
+}
+
+// A maintainer's name on kpp.net: lowercase letters, digits, - and _, starting with a letter, 2 to 39 characters.
+bool registryMaintainerName(std::StringView name)
+{
+  if (name.size() < 2 || name.size() > 39 || !registryLower(name[0]))
+    return false;
+  for (char c : name)
+    if (!registryLower(c) && !registryDigit(c) && c != '_' && c != '-')
+      return false;
+  return true;
+}
+
+// A version of 1 to `parts` numbers of 1 to 9 digits each, without leading zeros (1.3.2, or 1.3 for a minimum); its
+// numbers, the missing ones 0, into numbers.
+bool registryVersion(std::StringView text, i32 parts, std::Vector<u64>& numbers)
+{
+  numbers.clear();
+  u64 start = 0;
+  while (true)
+  {
+    u64 dot = text.find('.', start);
+    u64 end = dot == std::StringView::npos ? text.size() : dot;
+    if (end == start || end - start > 9 || (end - start > 1 && text[start] == '0') || i32(numbers.size()) == parts)
+      return false;
+    u64 value = 0;
+    for (u64 i = start; i < end; ++i)
+    {
+      if (!registryDigit(text[i]))
+        return false;
+      value = value * 10 + u64(text[i] - '0');
+    }
+    numbers.push_back(value);
+    if (dot == std::StringView::npos)
+      break;
+    start = dot + 1;
+  }
+  while (numbers.size() < 3)
+    numbers.push_back(0);
+  return true;
+}
+
+// Whether version a, revision ra comes before version b, revision rb: by the numbers, then the revision.
+bool registryBefore(const std::Vector<u64>& a, i64 ra, const std::Vector<u64>& b, i64 rb)
+{
+  for (u64 i = 0; i < 3; ++i)
+    if (a[i] != b[i])
+      return a[i] < b[i];
+  return ra < rb;
+}
+
+// sha256-tree: and 64 lowercase hex digits.
+bool registryTreeHash(std::StringView text)
+{
+  std::StringView prefix = "sha256-tree:";
+  return text.size() == prefix.size() + 64 && text.substr(0, prefix.size()) == prefix &&
+         registryHexDigits(text.substr(prefix.size()));
+}
+
+bool registryHexDigits(std::StringView text)
+{
+  for (char c : text)
+    if (!registryDigit(c) && !(c >= 'a' && c <= 'f'))
+      return false;
+  return true;
+}
+
+std::String registryHex(std::StringView bytes)
+{
+  const char* digits = "0123456789abcdef";
+  std::String out;
+  for (char c : bytes)
+  {
+    out << digits[u8(c) >> 4];
+    out << digits[u8(c) & 15];
+  }
+  return out;
+}
+
+// https:// and a host, on one line without blanks.
+bool registryHttpsUrl(std::StringView url)
+{
+  std::StringView scheme = "https://";
+  if (url.size() <= scheme.size() || url.substr(0, scheme.size()) != scheme || url.size() > 2048)
+    return false;
+  for (char c : url)
+    if (u8(c) <= 0x20 || u8(c) == 0x7f)
+      return false;
+  return true;
+}
+
+// One line of text, without control characters, of at most `most` bytes.
+bool registryLine(std::StringView text, u64 most)
+{
+  if (text.size() > most)
+    return false;
+  for (char c : text)
+    if (u8(c) < 0x20 || u8(c) == 0x7f)
+      return false;
+  return true;
+}
+
+// An SPDX licence expression's form (SPDX 2.3, annex D), as kpp publish checks it: identifiers (letters, digits, '.',
+// '-', a '+' at the end; LicenseRef-...) joined by AND and OR, an exception after WITH, parentheses. Whether each
+// identifier is on SPDX's list is not checked.
+bool registrySpdx(std::StringView text)
+{
+  std::Vector<std::String> tokens;
+  u64 at = 0;
+  while (at < text.size())
+  {
+    char c = text[at];
+    if (c == ' ')
+    {
+      ++at;
+      continue;
+    }
+    if (c == '(' || c == ')')
+    {
+      tokens.push_back(std::String(text.substr(at, 1)));
+      ++at;
+      continue;
+    }
+    u64 end = at;
+    while (end < text.size() && (registryLower(text[end]) || (text[end] >= 'A' && text[end] <= 'Z') || registryDigit(text[end]) ||
+                                 text[end] == '.' || text[end] == '-' || text[end] == '+'))
+      ++end;
+    if (end == at)
+      return false;
+    tokens.push_back(std::String(text.substr(at, end - at)));
+    at = end;
+  }
+  u64 next = 0;
+  return registrySpdxExpression(tokens, next, 0) && next == tokens.size();
+}
+
+bool registrySpdxIdentifier(const std::String& token)
+{
+  return token != "AND" && token != "OR" && token != "WITH" && token != "(" && token != ")";
+}
+
+// expression := term ((AND | OR) term)*; term := '(' expression ')' | identifier [WITH identifier]
+bool registrySpdxExpression(const std::Vector<std::String>& tokens, u64& i, i32 depth)
+{
+  while (true)
+  {
+    if (i >= tokens.size() || depth > 32)
+      return false;
+    if (tokens[i] == "(")
+    {
+      ++i;
+      if (!registrySpdxExpression(tokens, i, depth + 1) || i >= tokens.size() || tokens[i] != ")")
+        return false;
+      ++i;
+    }
+    else
+    {
+      if (!registrySpdxIdentifier(tokens[i]))
+        return false;
+      ++i;
+      if (i < tokens.size() && tokens[i] == "WITH")
+      {
+        ++i;
+        if (i >= tokens.size() || !registrySpdxIdentifier(tokens[i]))
+          return false;
+        ++i;
+      }
+    }
+    if (i < tokens.size() && (tokens[i] == "AND" || tokens[i] == "OR"))
+    {
+      ++i;
+      continue;
+    }
+    return true;
+  }
+}
+
+// Whether a comes before b by their bytes, each taken as unsigned (tree_hash.py sorts paths so).
+bool registryBytesBefore(std::StringView a, std::StringView b)
+{
+  u64 n = a.size() < b.size() ? a.size() : b.size();
+  for (u64 i = 0; i < n; ++i)
+    if (a[i] != b[i])
+      return u8(a[i]) < u8(b[i]);
+  return a.size() < b.size();
+}
+
+std::String registryLowerCase(std::StringView text)
+{
+  std::String out;
+  for (char c : text)
+    out << (c >= 'A' && c <= 'Z' ? char(c - 'A' + 'a') : c);
+  return out;
+}
+
+// Whether the bytes are UTF-8: no overlong forms, surrogates or code points past U+10FFFF.
+bool registryUtf8(std::StringView text)
+{
+  u64 i = 0;
+  while (i < text.size())
+  {
+    u8 c = u8(text[i]);
+    if (c < 0x80)
+    {
+      ++i;
+      continue;
+    }
+    i32 n = (c >= 0xF0 && c <= 0xF4) ? 3 : c >= 0xE0 ? (c <= 0xEF ? 2 : -1) : c >= 0xC2 ? 1 : -1;
+    if (n < 0 || i + u64(n) >= text.size())
+      return false;
+    u32 code = c & (n == 1 ? 0x1F : n == 2 ? 0x0F : 0x07);
+    for (i32 k = 1; k <= n; ++k)
+    {
+      u8 next = u8(text[i + u64(k)]);
+      if ((next & 0xC0) != 0x80)
+        return false;
+      code = (code << 6) | (next & 0x3F);
+    }
+    u32 least = n == 1 ? 0x80 : n == 2 ? 0x800 : 0x10000;
+    if (code < least || code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF))
+      return false;
+    i += u64(n) + 1;
+  }
+  return true;
+}

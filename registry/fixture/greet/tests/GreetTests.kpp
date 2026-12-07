@@ -1,0 +1,4 @@
+test greetsByName
+{
+  check(greet("kpp") == "hello kpp");
+}

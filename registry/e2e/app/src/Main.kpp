@@ -1,0 +1,42 @@
+// The end-to-end test's program (run.sh): a zip written with minizip and read back, and zlib's crc32 of what was written
+// beside the zip's.
+i32 main()
+{
+  std::String path = (std::filesystem::temp_directory_path() / "kpp-registry-e2e.zip").string();
+  std::String text;
+  for (i32 i = 0; i < 100; ++i)
+    text << "kpp.net's registry, line " << i << "\n";
+  minizip::zipFile out = minizip::zipOpen64(path.c_str(), minizip::APPEND_STATUS_CREATE);
+  minizip::zip_fileinfo written;
+  if (out == nullptr ||
+      minizip::zipOpenNewFileInZip(out, "hello.txt", &written, nullptr, 0, nullptr, 0, nullptr, zlib::Z_DEFLATED, 9) !=
+        minizip::ZIP_OK ||
+      minizip::zipWriteInFileInZip(out, text.c_str(), u32(text.size())) != minizip::ZIP_OK ||
+      minizip::zipCloseFileInZip(out) != minizip::ZIP_OK || minizip::zipClose(out, nullptr) != minizip::ZIP_OK)
+  {
+    std::println("could not write ", path);
+    return 1;
+  }
+  minizip::unzFile in = minizip::unzOpen64(path.c_str());
+  minizip::unz_file_info64 info;
+  if (in == nullptr || minizip::unzLocateFile(in, "hello.txt", nullptr) != minizip::UNZ_OK ||
+      minizip::unzGetCurrentFileInfo64(in, &info, nullptr, 0, nullptr, 0, nullptr, 0) != minizip::UNZ_OK ||
+      minizip::unzOpenCurrentFile(in) != minizip::UNZ_OK)
+  {
+    std::println("could not read ", path);
+    return 1;
+  }
+  std::String read;
+  u8 piece[1000];
+  i32 got = 0;
+  while ((got = minizip::unzReadCurrentFile(in, piece, 1000)) > 0)
+    for (i32 i = 0; i < got; ++i)
+      read << char(piece[i]);
+  bool closed = minizip::unzCloseCurrentFile(in) == minizip::UNZ_OK && minizip::unzClose(in) == minizip::UNZ_OK;
+  std::filesystem::remove(std::filesystem::path(path));
+  auto crc = zlib::crc32(0, reinterpret_cast<const zlib::Bytef*>(text.c_str()), u32(text.size()));
+  bool same = closed && got == 0 && read == text && info.crc == crc;
+  std::println("hello.txt: ", info.uncompressed_size, " bytes, deflated to ", info.compressed_size, ", crc32 ",
+               std::hex(info.crc), same ? ", read back the same" : ", read back wrong");
+  return same ? 0 : 1;
+}
