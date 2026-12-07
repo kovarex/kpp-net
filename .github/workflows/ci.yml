@@ -5,7 +5,10 @@
 # library pages; their tests built for FreeBSD 14.3 (NFS's system) on Windows, whose kpp package
 # carries FreeBSD's sysroot, and run in a FreeBSD VM, and registry.cgi built for it; on Linux,
 # registry/e2e/run.sh, registry.cgi under Apache with the zlib and minizip ports published to it; and
-# registry/tree_hash.py compared with kpp's. Nothing here connects to kpp.net.
+# registry/tree_hash.py compared with kpp's. registry.cgi for FreeBSD is packed as kpp.net's package
+# (kpp-net-site.tar.gz), which the FreeBSD VM installs with kpp's tools/deploy/kpp-deploy.sh; every push
+# to master that passes publishes it as the GitHub release kpp-net-<run>, which kpp-deploy.sh installs on
+# kpp.net, run there by hand (deploy/kpp-deploy.conf, RUNBOOK.md step 7). Nothing here connects to kpp.net.
 name: ci
 
 on:
@@ -214,8 +217,7 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
-      # registry.cgi for kpp.net, a static FreeBSD 14.3 program, as RUNBOOK.md's step 7 builds it on
-      # PC-PRACOVNA.
+      # registry.cgi for kpp.net, a static FreeBSD 14.3 program: the package job packs it.
       - name: registry.cgi built for FreeBSD
         working-directory: registry
         shell: pwsh
@@ -233,11 +235,63 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
+  # kpp.net's package, laid out as kpp's tools/deploy/kpp-deploy.sh installs it (deploy/kpp-deploy.conf):
+  # public/registry.cgi, the FreeBSD program the windows job built; MANIFEST; BUILD.txt. The freebsd job
+  # installs it before the release job makes a release of it.
+  package:
+    needs: [kpp, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: registry-cgi-freebsd
+          path: cgi
+
+      - name: kpp-net-site.tar.gz
+        env:
+          KPP_TAG: ${{ needs.kpp.outputs.tag }}
+        run: |
+          set -e
+          # The release's name: kpp-net-<run number>, rising, which kpp-deploy.sh --status shows on
+          # kpp.net; BUILD.txt names the commit.
+          version="kpp-net-$GITHUB_RUN_NUMBER"
+          p=kpp-net-site
+          mkdir -p $p/public
+          cp cgi/registry.cgi $p/public/registry.cgi && chmod 755 $p/public/registry.cgi
+          {
+            echo "app kpp-net"
+            echo "version $version"
+            echo "program public/registry.cgi"
+          } > $p/MANIFEST
+          {
+            echo "kpp-net $version, commit $GITHUB_SHA"
+            echo "built with kpp $KPP_TAG"
+            echo "built by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            (cd $p && find . -type f ! -name BUILD.txt | sort | xargs sha256sum)
+          } > $p/BUILD.txt
+          cat $p/MANIFEST $p/BUILD.txt
+          tar -czf kpp-net-site.tar.gz $p
+          sha256sum kpp-net-site.tar.gz | cut -d' ' -f1 > kpp-net-site.tar.gz.sha256
+          cat kpp-net-site.tar.gz.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kpp-net-site
+          path: |
+            kpp-net-site.tar.gz
+            kpp-net-site.tar.gz.sha256
+          retention-days: 30
+          if-no-files-found: error
+
   # The tests in a FreeBSD 14.3 VM, each from its project's directory in the checkout (they read
   # fixture/), at most 120 s and 4 GB of address space, as kpp's libraries_freebsd_run: the job fails
-  # unless each ends with "N tests, 0 failed" and exit code 0.
+  # unless each ends with "N tests, 0 failed" and exit code 0. Then kpp.net's package installed in a
+  # made-up server by kpp's tools/deploy/test-deploy.sh, with deploy/kpp-deploy.conf: the job fails
+  # unless it ends with "test-deploy: ALL PASSED". The deploy tools are kpp master's, which RUNBOOK.md's
+  # step 7 fetches onto kpp.net.
   freebsd:
-    needs: windows
+    needs: [windows, package]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -247,6 +301,19 @@ jobs:
         with:
           name: tests-freebsd
           path: freebsd
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: kpp-net-site
+          path: package
+
+      - name: kpp's deploy tools
+        run: |
+          mkdir -p deploy-tools
+          for f in kpp-deploy.sh test-deploy.sh; do
+            curl -fsSL --retry 3 -o deploy-tools/$f "https://raw.githubusercontent.com/kovarex/kpp/master/tools/deploy/$f"
+          done
+          git ls-remote https://github.com/kovarex/kpp refs/heads/master | cut -c1-10 | sed 's/^/kpp master /'
 
       - name: the tests on FreeBSD 14.3
         uses: vmactions/freebsd-vm@c46abacb49f09938ca4e1702d15d836285d694cc # v1.5.9, as kpp's CI
@@ -262,6 +329,8 @@ jobs:
               echo "exit $?" >> freebsd/$project.log
               cat freebsd/$project.log
             done
+            TEST_DEPLOY_APP=deploy/kpp-deploy.conf sh deploy-tools/test-deploy.sh package/kpp-net-site.tar.gz > freebsd/deploy.log 2>&1 || true
+            cat freebsd/deploy.log
 
       - name: Summary
         if: always()
@@ -277,4 +346,45 @@ jobs:
               passed=no
             fi
           done
+          deployed=$(tail -n 1 freebsd/deploy.log 2>/dev/null || true)
+          { echo "    kpp.net's package: ${deployed:-test-deploy: no result}"; grep -E '^FAIL' freebsd/deploy.log 2>/dev/null | sed 's/^/    /' || true; } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$deployed" != "test-deploy: ALL PASSED" ]; then
+            echo "kpp.net's package did not install:"; cat freebsd/deploy.log 2>/dev/null || true
+            passed=no
+          fi
           [ "$passed" = yes ]
+
+  # A push to master that passed: the package as the release kpp-net-<run number> (its tag made here, at
+  # the commit built), GitHub's latest, which kpp-deploy.sh on kpp.net downloads without a token. Two
+  # pushes' runs can finish in either order: one release job at a time, and only the highest run number is
+  # made the latest.
+  release:
+    needs: [linux, package, freebsd]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    concurrency:
+      group: kpp-net-release
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: kpp-net-site
+
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          tag="kpp-net-$GITHUB_RUN_NUMBER"
+          gh release create "$tag" kpp-net-site.tar.gz kpp-net-site.tar.gz.sha256 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
+            --title "$tag (${GITHUB_SHA:0:10})" \
+            --notes "kpp.net's package: registry.cgi for FreeBSD 14.3, commit $GITHUB_SHA, built by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID. On kpp.net: sh /home/protected/kpp-deploy.sh (the latest) or sh /home/protected/kpp-deploy.sh $tag (RUNBOOK.md, step 7)."
+          newest=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName -q '.[].tagName' | sed -n 's/^kpp-net-\([0-9][0-9]*\)$/\1/p' | sort -n | tail -n 1)
+          if [ "$newest" = "$GITHUB_RUN_NUMBER" ]; then
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --latest
+          else
+            echo "kpp-net-$newest is newer: $tag is not made the latest"
+          fi

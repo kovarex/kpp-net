@@ -66,9 +66,10 @@ step 7).
   (fixture/make.sh makes them, with keys it deletes after), the zip reader against damaged archives, the release's
   fields, and whole publishes into a temporary store, which must be byte for byte the store that `kpp publish
   --store` wrote for the same releases (fixture/store/).
-- `kpp --release` builds registry.cgi. kpp.net's is built on Windows with kpp's package, which carries FreeBSD 14.3's
-  sysroot: `kpp --target freebsd --release` makes build\release\registry, a static FreeBSD program. CI builds it too
-  (the artifact registry-cgi-freebsd).
+- `kpp --release` builds registry.cgi. kpp.net's is a static FreeBSD 14.3 program, `kpp --target freebsd --release`
+  with kpp's Windows package, which carries FreeBSD's sysroot. CI builds it from every master that passes and
+  publishes it as the release kpp-net-<run>, which kpp's kpp-deploy.sh installs on kpp.net
+  ([RUNBOOK.md](../RUNBOOK.md), step 7).
 - [e2e/run.sh](e2e/run.sh) `KPP ZLIB MINIZIP`, as root on Linux, runs registry.cgi under an Apache that is set up as
   NFS's: the CGI program runs as the web server's user and the admin's commands as another user of its group. kpp
   publish sends the zlib and minizip ports to it over HTTPS; then come the refusals, a program built from the
