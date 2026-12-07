@@ -1,7 +1,7 @@
 // kppsite: writes kpp.net's static pages (README.md). The documentation's Markdown becomes HTML
-// pages with their links to other pages rewritten; the libraries get a list and a page each, from
-// the repository's libraries/ and the registry's index; everything goes into one directory, which
-// is uploaded as it is.
+// pages with their links to other pages rewritten, and the repository's readme.md the front page;
+// the libraries get a list and a page each, from the repository's libraries/ and the registry's
+// index; everything goes into one directory, which is uploaded as it is.
 
 constexpr html::HtmlTemplate sitePage{R"(<!DOCTYPE html>
 <html lang="en">
@@ -24,8 +24,9 @@ constexpr html::HtmlTemplate sitePage{R"(<!DOCTYPE html>
 constexpr html::HtmlTemplate siteDocumentItem{R"(<li><a href="{{link}}">{{title}}</a> <span class="path">{{path}}</span></li>
 )"};
 
-constexpr html::HtmlTemplate siteHome{R"(<h1>kpp</h1>
-<p>A C++-like language and its compiler, designed for order-of-magnitude faster builds.</p>
+// The front page: the repository's readme.md, as GitHub shows it under kpp's files, then the documents
+// and the libraries.
+constexpr html::HtmlTemplate siteHome{R"({{readme}}
 <h2 id="documentation">Documentation</h2>
 <ul class="documents">
 {{documents}}</ul>
@@ -157,7 +158,7 @@ struct Site
   std::String pageHtml(std::StringView sitePath, std::StringView title, const html::SafeHtml& content)
   {
     return sitePage
-      .render({{"title", std::String(title) + " - kpp"},
+      .render({{"title", sitePath == std::StringView("index.html") ? std::String(title) : std::String(title) + " - kpp"},
                {"root", siteRootOf(sitePath)},
                {"source", this.options.sourceUrl},
                {"content", content},
@@ -182,9 +183,15 @@ struct Site
         throw SiteError(std::toString(root, " is not a directory of the repository ", this.options.repository));
       siteFindMarkdown(this.options.repository, root, this.pages);
     }
+    std::String readme = siteFindReadme(this.options.repository);
+    if (readme.empty())
+      throw SiteError(std::toString("the repository ", this.options.repository, " has no readme.md at its root, which is the front page"));
+    this.pages.push_back(readme);
     html::SafeHtml documents;
     for (const std::String& page : this.pages)
     {
+      if (page == readme)
+        continue;
       std::String text = siteReadFile(this.path(page));
       std::String title = siteTitle(text, page);
       std::String html = siteHtmlPath(page);
@@ -195,10 +202,24 @@ struct Site
       if (page.startsWith("docs/"))
         documents << siteDocumentItem.render({{"link", url::urlEncodePath(html)}, {"title", title}, {"path", page}});
     }
-    this.write("index.html", this.pageHtml("index.html", "kpp", siteHome.render({{"documents", documents}})));
+    this.home(readme, documents);
     this.write("style.css", siteStyle);
     this.libraries();
     this.checkAnchors();
+  }
+
+  // index.html: the readme, then the list of documents and the libraries. Links to the readme from
+  // the documents (../readme.md#status) come here.
+  void home(const std::String& readme, const html::SafeHtml& documents)
+  {
+    std::String text = siteReadFile(this.path(readme));
+    html::SafeHtml introduction = this.renderMarkdown(readme, text);
+    if (introduction.str().find(" id=\"documentation\"") != std::String::npos)
+      this.warn(readme, "a heading whose id is documentation, the id of the front page's list of documents");
+    std::String pageHtml = this.pageHtml("index.html", siteTitle(text, readme), siteHome.render({{"readme", introduction}, {"documents", documents}}));
+    this.write("index.html", pageHtml);
+    this.htmlPaths.push_back("index.html");
+    this.htmlTexts.push_back(pageHtml);
   }
 
   // Warns about every link to an anchor that its page has no id for.

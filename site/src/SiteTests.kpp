@@ -1,5 +1,5 @@
-// kppsite's tests (`kpp --test` in kppnet/site). run_tests.cmd also runs kppsite on the repository
-// with fixture/registry as the registry's store.
+// kppsite's tests (`kpp --test` in site/, which they read fixture/ from). CI also runs kppsite over
+// kpp's repository with fixture/registry as the registry's store.
 
 test relativeLinksBetweenPages
 {
@@ -10,6 +10,47 @@ test relativeLinksBetweenPages
   check(siteRootOf("index.html") == "");
   check(siteRootOf("docs/stdlib/time.html") == "../../");
   check(siteHtmlPath("docs/design.md") == "docs/design.html");
+  check(siteRelativeLink("docs/design.md", "index.html") == "../index.html");
+}
+
+test theReadmeIsTheFrontPage
+{
+  check(siteHtmlPath("readme.md") == "index.html");
+  check(siteHtmlPath("README.md") == "index.html");
+  check(siteHtmlPath("docs/readme.md") == "docs/readme.html");
+  check(siteHtmlPath("libraries/json/README.md") == "libraries/json/README.html");
+  check(!siteIsReadme("readme.mdx"));
+  check(siteFindReadme("fixture/repository") == "readme.md");
+  check(siteFindReadme("fixture") == "");
+}
+
+// fixture/repository: a readme.md that links to a document, to its own heading and to a directory,
+// and a document that links back to the readme's heading and to one it does not have.
+test aRepositorySFrontPage
+{
+  SiteOptions options;
+  options.repository = "fixture/repository";
+  options.out = (std::filesystem::temp_directory_path() / std::filesystem::path("kppsite-front-page")).string();
+  options.pageRoots.push_back("docs");
+  std::filesystem::remove_all(std::filesystem::path(options.out));
+  Site site(options);
+  site.run();
+  std::String home = siteReadFile(options.out + "/index.html");
+  std::String guide = siteReadFile(options.out + "/docs/guide.html");
+  bool readmePage = siteIsFile(options.out + "/readme.html");
+  std::filesystem::remove_all(std::filesystem::path(options.out));
+  check(home.find("<title>kpp, the fixture</title>") != std::String::npos);
+  check(home.find("<h1 id=\"kpp-the-fixture\">kpp, the fixture</h1>") != std::String::npos);
+  check(home.find("href=\"docs/guide.html#setup\"") != std::String::npos);
+  check(home.find("href=\"#status\"") != std::String::npos);
+  check(home.find("href=\"https://github.com/kovarex/kpp/tree/master/compiler\"") != std::String::npos);
+  check(home.find("<h2 id=\"status\">Status</h2>") != std::String::npos);
+  // The documents after the readme.
+  check(home.find("<a href=\"docs/guide.html\">The guide</a>") > home.find("<h2 id=\"status\">"));
+  check(guide.find("href=\"../index.html#status\"") != std::String::npos);
+  check(!readmePage);
+  require(site.warnings.size() == 1);
+  check(site.warnings[0] == "docs/guide.md: a link to #planned in index.html, which has no such heading");
 }
 
 test titlesAndSummaries

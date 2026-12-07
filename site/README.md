@@ -22,7 +22,7 @@ It writes into `--out`:
 
 | Path | What |
 |---|---|
-| `index.html` | the home page: what kpp is, the list of documents, the libraries |
+| `index.html` | the front page: the repository's `readme.md` (in any letter case) as a page, as GitHub shows it under kpp's files, then the list of documents and the libraries |
 | `docs/**.html`, `libraries/<name>/README.html` | every `.md` under the `--pages` directories (`docs` and `libraries` when none is given), as a page |
 | `libraries/index.html` | every library: the repository's `libraries/` and the registry's index, with its latest release and its README's first paragraph; a search box filters the table in the browser |
 | `libraries/<name>.html` | a library's releases (newest first, with the archive, tree hash and yank reason) and its README |
@@ -30,12 +30,14 @@ It writes into `--out`:
 | `style.css`, `libraries/search.js` | the one stylesheet, and the table filter |
 
 **Links.** Markdown links between documents become links between their pages (`design.md#x` to
-`design.html#x`). A link to a file that is not a page goes to its source on `--source-url`
+`design.html#x`), and a link to the readme goes to the front page (`../readme.md#planned` to
+`../index.html#planned`). A link to a file that is not a page goes to its source on `--source-url`
 (GitHub's mirror by default; `blob/master/` for a file, `tree/master/` for a directory). A link to
 a file that does not exist, a link that is not a URL, and a link to an anchor that the target page
 has no heading for are **warnings** (printed, counted; the page keeps the link as written). Errors
-(a missing directory, an index file that is not JSON, one whose name differs from its file's) stop
-the run with exit code 1. Headings get GitHub's ids, so anchors written for GitHub work.
+(a missing directory, a repository with no readme.md at its root, an index file that is not JSON, one
+whose name differs from its file's) stop the run with exit code 1. Headings get GitHub's ids, so
+anchors written for GitHub work.
 
 **The registry.** `--registry DIR` is a copy of the store's directory (kpp's
 [kppnet/registry/layout.md](https://github.com/kovarex/kpp/blob/master/kppnet/registry/layout.md)):
@@ -50,7 +52,9 @@ libraries that are only in the registry (their README is in their archive).
 
 ## Tests
 
-`kpp --test` in this directory: relative links, titles, summaries, the release table.
+`kpp --test` in this directory: relative links, titles, summaries, the release table, and a whole run
+over `fixture/repository` (a readme.md and a document that link to each other: the front page, its
+links, and the warning for a heading the readme does not have).
 CI ([../.github/workflows/ci.yml](../.github/workflows/ci.yml)) also builds kppsite and runs it over
 kpp's repository with `fixture/registry` (two libraries, one release yanked) as the registry, and checks
 that it writes the fixture's pages, on Linux and on Windows; and it runs the tests on FreeBSD 14.3.
