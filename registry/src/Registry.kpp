@@ -1,6 +1,7 @@
 // kpp.net's registry service, registry.cgi (README.md): maintainers' signed releases into the store, the files
 // https://kpp.net/registry/ serves (kpp's kppnet/registry/layout.md), and who may publish what into the accounts,
-// a directory the web does not serve.
+// a directory the web does not serve; the accounts themselves, signed in to with a code emailed to them
+// (RegistrySignIn, RegistryAccountPages).
 struct Registry
 {
   // The store's and the accounts' directories and the store's config.json and .htaccess, each made where it is
@@ -11,7 +12,7 @@ struct Registry
     std::Vector<std::String> directories;
     for (std::StringView d : {"/index", "/archives", "/log"})
       directories.push_back(this.store + d);
-    for (std::StringView d : {"/maintainers", "/names"})
+    for (std::StringView d : {"/maintainers", "/names", "/codes", "/sessions", "/log"})
       directories.push_back(this.accounts + d);
     for (const std::String& directory : directories)
       if (!std::filesystem::is_directory(std::filesystem::path(directory)))
@@ -36,28 +37,40 @@ struct Registry
     return made;
   }
 
-  // The answer to a request: POST .../publish takes a release; GET of the program itself says what it is.
+  // The answer to a request: POST .../publish takes a release, POST .../login/code and .../login/key are kpp login's,
+  // .../account and what is under it the account pages; GET of the program itself says what it is.
   void handle(const http::HttpRequest& request, http::HttpResponse& response)
   {
     response.setHeader("Content-Type", "text/plain; charset=utf-8");
     std::StringView path = request.path;
-    std::StringView action = path.substr(path.rfind('/') + 1);
+    u64 cgi = path.find(".cgi");
+    std::StringView base = cgi == std::StringView::npos ? std::StringView() : path.substr(0, cgi + 4);
+    std::StringView route = cgi == std::StringView::npos ? path : path.substr(cgi + 4);
     try
     {
-      if (action == "publish")
+      if (route == "/publish" || route == "/login/code" || route == "/login/key")
       {
         if (request.method != "POST")
-          throw RegistryError(405, "publish takes a POST, as kpp publish sends it");
-        response.body = this.publish(request) + "\n";
+          throw RegistryError(405, std::toString(route.substr(1), " takes a POST, as kpp sends it"));
+        RegistrySignIn signIn(this);
+        response.body = (route == "/publish" ? this.publish(request)
+                         : route == "/login/code" ? signIn.loginCode(request)
+                                                  : signIn.loginKey(request)) + "\n";
         return;
       }
-      if (action.empty() || action.endsWith(".cgi"))
+      if (route == "/account" || route.startsWith("/account/"))
       {
-        response.body = "kpp.net's registry: kpp publish sends a library's releases to publish here "
-                        "(https://github.com/kovarex/kpp-net)\n";
+        RegistryAccountPages pages(this, base);
+        pages.handle(request, response, route);
         return;
       }
-      throw RegistryError(404, std::toString("the registry has no ", action, " (it takes publish)"));
+      if (route.empty() || route == "/")
+      {
+        response.body = "kpp.net's registry: kpp publish sends a library's releases to publish here, kpp login adds a "
+                        "computer's key to an account (https://github.com/kovarex/kpp-net)\n";
+        return;
+      }
+      throw RegistryError(404, std::toString("the registry has no ", route.substr(1), " (it takes publish, login and account)"));
     }
     catch (const RegistryError& e)
     {
@@ -257,6 +270,48 @@ struct Registry
     registryWriteFile(std::toString(this.accounts, "/maintainers/", m.name, ".json"), json::writeJsonPretty(m.json()) + "\n");
   }
 
+  // The libraries the maintainer maintains, by name.
+  std::Vector<RegistryOwners> librariesOf(std::StringView maintainer) const
+  {
+    std::Vector<RegistryOwners> found;
+    std::filesystem::path directory(this.accounts + "/names");
+    if (!std::filesystem::is_directory(directory))
+      return found;
+    for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(directory))
+    {
+      if (!entry.path().filename().string().endsWith(".json"))
+        continue;
+      RegistryOwners owners = RegistryOwners::read(json::parseJson(registryReadFile(entry.path().string())));
+      if (owners.maintains(maintainer))
+        found.push_back(owners);
+    }
+    std::sort(found.begin(), found.end(), [](const RegistryOwners& a, const RegistryOwners& b) { return a.name < b.name; });
+    return found;
+  }
+
+  // Seconds since 1970: the clock's, or the tests' clock.
+  i64 seconds() const { return this.clock != 0 ? this.clock : i64(time(nullptr)); }
+
+  // The time now as the registry writes times, 2026-12-07T23:10:00Z.
+  std::String timeText() const
+  {
+    time_t now = time_t(this.seconds());
+    char text[32];
+    strftime(text, 32, "%Y-%m-%dT%H:%M:%SZ", gmtime(&now));
+    return std::String(text);
+  }
+
+  // A mail out through sendmail; kept in the outbox instead when keepMail is set (the tests).
+  void send(const RegistryMail& mail)
+  {
+    if (this.keepMail)
+    {
+      this.outbox.push_back(mail);
+      return;
+    }
+    registrySendmail(this.sendmail, this.mailFrom, mail);
+  }
+
   bool readOwners(std::StringView library, RegistryOwners& out) const
   {
     std::String path = std::toString(this.accounts, "/names/", library, ".json");
@@ -272,6 +327,12 @@ struct Registry
   std::String publishUrl = "https://kpp.net/registry.cgi/publish"; // config.json's publish, where kpp publish sends releases
   std::String now;           // the time of a publish, 2026-12-07T14:02:38Z; empty: the clock's
   u64 limit = u64(64) << 20; // the most a release's files hold, as kpp publish's
+  std::String site = "https://kpp.net";       // the origin a browser names for the account pages' forms
+  std::String sendmail = "/usr/bin/sendmail"; // what sends the codes' mail (NFS's sendmail)
+  std::String mailFrom = "registry@kpp.net";  // the codes' sender
+  i64 clock = 0;                              // the time in seconds since 1970 for the accounts (tests); 0: the clock's
+  bool keepMail = false;                      // mail goes into outbox instead of to sendmail (tests)
+  std::Vector<RegistryMail> outbox;
 };
 
 // The store's .htaccess (layout.md's): no listings; archives never change, the index and the log do.

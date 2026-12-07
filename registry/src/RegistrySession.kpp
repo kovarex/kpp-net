@@ -1,0 +1,28 @@
+// A browser signed in to an account: the accounts directory keeps it in sessions/HASH.json (HASH: the hex SHA-256 of
+// the session cookie's value, which only the browser holds), with when it ends and the token its forms carry, so that
+// another site's page cannot post them.
+struct RegistrySession
+{
+  static RegistrySession read(const json::JsonValue& j)
+  {
+    RegistrySession s;
+    s.name = j["name"].asString();
+    s.expires = j["expires"].asInteger();
+    s.form = j["form"].asString();
+    return s;
+  }
+
+  json::JsonValue json() const
+  {
+    json::JsonValue j = json::JsonValue::object();
+    j.set("name", this.name);
+    j.set("expires", this.expires);
+    j.set("form", this.form);
+    return j;
+  }
+
+  std::String name;    // the account's
+  i64 expires = 0;     // seconds since 1970
+  std::String form;    // the token in its forms
+  std::String file;    // where it is kept (not in the file)
+};

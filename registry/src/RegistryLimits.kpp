@@ -1,0 +1,96 @@
+// How many codes kpp.net sent in the last hour, in all and to each requester (the hex SHA-256 of their IP address),
+// which the accounts directory keeps in limits.json. NearlyFreeSpeech.NET's email bank refills one message a minute, so
+// kpp.net sends at most 60 codes an hour, and 10 to one requester, whatever addresses they name.
+struct RegistryLimits
+{
+  static RegistryLimits read(const json::JsonValue& j)
+  {
+    RegistryLimits l;
+    const json::JsonValue& sent = j["sent"];
+    for (i32 i = 0; i < sent.size(); ++i)
+      l.sent.push_back(sent[i].asInteger());
+    const json::JsonValue& requesters = j["requesters"];
+    for (i32 i = 0; i < requesters.size(); ++i)
+    {
+      std::Vector<i64> times;
+      for (i32 k = 0; k < requesters.items[i].size(); ++k)
+        times.push_back(requesters.items[i][k].asInteger());
+      l.requesters.push_back(requesters.keys[i]);
+      l.requested.push_back(times);
+    }
+    return l;
+  }
+
+  json::JsonValue json() const
+  {
+    json::JsonValue j = json::JsonValue::object();
+    json::JsonValue sent = json::JsonValue::array();
+    for (i64 t : this.sent)
+      sent.push(t);
+    j.set("sent", sent);
+    json::JsonValue requesters = json::JsonValue::object();
+    for (u64 i = 0; i < this.requesters.size(); ++i)
+    {
+      json::JsonValue times = json::JsonValue::array();
+      for (i64 t : this.requested[i])
+        times.push(t);
+      requesters.set(this.requesters[i], times);
+    }
+    j.set("requesters", requesters);
+    return j;
+  }
+
+  // Forgets what is an hour old or older.
+  void prune(i64 now)
+  {
+    this.sent = registryWithin(this.sent, now);
+    std::Vector<std::String> requesters;
+    std::Vector<std::Vector<i64>> requested;
+    for (u64 i = 0; i < this.requesters.size(); ++i)
+    {
+      std::Vector<i64> times = registryWithin(this.requested[i], now);
+      if (times.empty())
+        continue;
+      requesters.push_back(this.requesters[i]);
+      requested.push_back(times);
+    }
+    this.requesters = requesters;
+    this.requested = requested;
+  }
+
+  // The codes sent to this requester in the last hour, once pruned.
+  u64 of(std::StringView requester) const
+  {
+    for (u64 i = 0; i < this.requesters.size(); ++i)
+      if (this.requesters[i] == requester)
+        return this.requested[i].size();
+    return 0;
+  }
+
+  void note(std::StringView requester, i64 now)
+  {
+    this.sent.push_back(now);
+    for (u64 i = 0; i < this.requesters.size(); ++i)
+      if (this.requesters[i] == requester)
+      {
+        this.requested[i].push_back(now);
+        return;
+      }
+    this.requesters.push_back(std::String(requester));
+    this.requested.push_back({now});
+  }
+
+  std::Vector<i64> sent;
+  std::Vector<std::String> requesters;
+  std::Vector<std::Vector<i64>> requested; // the times of each requester's codes
+};
+
+// The times less than an hour before now.
+std::Vector<i64> registryWithin(const std::Vector<i64>& times, i64 now)
+{
+  std::Vector<i64> kept;
+  for (i64 t : times)
+    if (now - t < 3600)
+      kept.push_back(t);
+  return kept;
+}

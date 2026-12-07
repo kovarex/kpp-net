@@ -12,6 +12,13 @@ i32 main(i32 argc, char** argv)
     registry.archivesUrl = archives;
   if (const char* publish = std::getenv("KPP_REGISTRY_PUBLISH_URL"))
     registry.publishUrl = publish;
+  if (const char* site = std::getenv("KPP_REGISTRY_SITE"))
+    registry.site = site;
+  // sendmail's path and the sender go onto its command line, so they are plain words (registryPlainWord).
+  if (const char* sendmail = std::getenv("KPP_REGISTRY_SENDMAIL"); sendmail && registryPlainWord(sendmail))
+    registry.sendmail = sendmail;
+  if (const char* from = std::getenv("KPP_REGISTRY_MAIL_FROM"); from && registryPlainWord(from) && registryEmail(from))
+    registry.mailFrom = from;
   if constexpr (config::platform != Platform::Windows)
     umask(std::posix::mode_t(002));
   if (std::getenv("REQUEST_METHOD") != nullptr)
@@ -55,8 +62,9 @@ bool registryTooLong(std::StringView length, u64 most)
   return n > most;
 }
 
-// The admin's commands: `init` sets the store and the accounts up; `maintainer NAME --email EMAIL --key "ssh-ed25519
-// AAAA..." [--admin]` adds a maintainer, or a key to one; `show NAME` shows a maintainer, or who maintains a library.
+// The admin's commands: `init` sets the store and the accounts up; `maintainer NAME --email EMAIL [--key "ssh-ed25519
+// AAAA..."] [--admin]` adds a maintainer, or a key to one (a maintainer without a key signs in with a code to their
+// email, and kpp login adds the computer's); `show NAME` shows a maintainer, or who maintains a library.
 i32 registryCommand(Registry& registry, const std::Vector<std::String>& args)
 {
   if (args.size() == 1 && args[0] == "init")
@@ -85,15 +93,19 @@ i32 registryCommand(Registry& registry, const std::Vector<std::String>& args)
         if (registry.maintainerOf(key, other) && other.name != m.name)
           throw RegistryError(400, std::toString("the key ", key.fingerprint(), " is ", other.name, "'s already"));
         if (!m.hasKey(key))
-          m.keys.push_back(key.line());
+          m.keys.push_back(RegistryMaintainerKey(key.line(), "", registry.timeText()));
       }
       else if (args[i] == "--admin")
         m.admin = true;
       else
         return registryUsage();
     }
-    if (m.email.empty() || m.keys.empty())
-      throw RegistryError(400, "a maintainer has an email and at least one key: --email EMAIL --key \"ssh-ed25519 AAAA...\"");
+    if (!registryEmail(m.email))
+      throw RegistryError(400, "a maintainer has an email, which kpp.net sends sign-in codes to: --email EMAIL");
+    m.email = registryLowerCase(m.email);
+    RegistryMaintainer same;
+    if (RegistrySignIn(registry).accountOf(m.email, same) && same.name != m.name)
+      throw RegistryError(400, std::toString(m.email, " is ", same.name, "'s email already"));
     registry.writeMaintainer(m);
     std::println(existing ? "changed" : "added", " the maintainer ", m.name, m.admin ? " (admin)" : "", ", ", m.keys.size(),
                  " key(s)");
@@ -107,8 +119,9 @@ i32 registryCommand(Registry& registry, const std::Vector<std::String>& args)
     if (registry.readMaintainer(args[1], m))
     {
       std::println("maintainer ", m.name, m.admin ? " (admin)" : "", ", ", m.email);
-      for (const std::String& k : m.keys)
-        std::println("  ", SshKey::parse(k).fingerprint(), " ", k);
+      for (const RegistryMaintainerKey& k : m.keys)
+        std::println("  ", SshKey::parse(k.key).fingerprint(), " ", k.computer.empty() ? std::String("(the admin's)") : k.computer,
+                     " ", k.added, " ", k.key);
       found = true;
     }
     if (registry.readOwners(args[1], owners))
@@ -126,9 +139,9 @@ i32 registryCommand(Registry& registry, const std::Vector<std::String>& args)
 i32 registryUsage()
 {
   fprintf(stderr, "usage: registry.cgi init\n"
-                  "       registry.cgi maintainer NAME --email EMAIL --key \"ssh-ed25519 AAAA...\" [--admin]\n"
+                  "       registry.cgi maintainer NAME --email EMAIL [--key \"ssh-ed25519 AAAA...\"] [--admin]\n"
                   "       registry.cgi show NAME\n"
                   "  (under a web server it answers requests; KPP_REGISTRY_STORE and KPP_REGISTRY_ACCOUNTS name its\n"
-                  "  directories)\n");
+                  "  directories, KPP_REGISTRY_SENDMAIL and KPP_REGISTRY_MAIL_FROM how codes are mailed)\n");
   return 2;
 }

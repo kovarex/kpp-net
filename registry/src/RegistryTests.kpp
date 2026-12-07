@@ -702,7 +702,7 @@ suite Publishing
       std::Vector<std::String> args;
       for (std::StringView a : {"maintainer", m.c_str(), "--email"})
         args.push_back(std::String(a));
-      args.push_back(m + "@fixture");
+      args.push_back(m + "@fixture.test");
       args.push_back("--key");
       args.push_back(registryReadFile(std::toString("fixture/keys/", m, ".pub")));
       require(registryCommand(registry, args) == 0);
@@ -991,15 +991,15 @@ suite AdminCommands
     registry.init();
     std::String alice = registryReadFile("fixture/keys/alice.pub");
     std::String bob = registryReadFile("fixture/keys/bob.pub");
-    std::Vector<std::String> add = words("maintainer alice --email alice@fixture --admin --key");
+    std::Vector<std::String> add = words("maintainer alice --email alice@fixture.test --admin --key");
     add.push_back(alice);
     check(run(registry, add) == 0);
     RegistryMaintainer m;
     require(registry.readMaintainer("alice", m));
-    check(m.email == "alice@fixture");
+    check(m.email == "alice@fixture.test");
     check(m.admin);
     require(m.keys.size() == 1);
-    check(m.keys[0] == SshKey::parse(alice).line());
+    check(m.keys[0].key == SshKey::parse(alice).line());
     // A second key, from another computer; the first one again changes nothing.
     std::Vector<std::String> more = words("maintainer alice --key");
     more.push_back(bob);
@@ -1008,12 +1008,12 @@ suite AdminCommands
     require(registry.readMaintainer("alice", m));
     check(m.keys.size() == 2);
     // bob's key is alice's now, so not bob's too.
-    std::Vector<std::String> taken = words("maintainer bob --email bob@fixture --key");
+    std::Vector<std::String> taken = words("maintainer bob --email bob@fixture.test --key");
     taken.push_back(bob);
     check(run(registry, taken) == 400);
-    check(run(registry, words("maintainer bob --email bob@fixture")) == 400); // no key
-    check(run(registry, words("maintainer Bob --email bob@fixture")) == 400);
-    std::Vector<std::String> rsa = words("maintainer carol --email carol@fixture --key");
+    check(run(registry, words("maintainer bob --email bob@fixture")) == 400); // no domain
+    check(run(registry, words("maintainer Bob --email bob@fixture.test")) == 400);
+    std::Vector<std::String> rsa = words("maintainer carol --email carol@fixture.test --key");
     rsa.push_back(registryReadFile("fixture/keys/carol.pub"));
     check(run(registry, rsa) == 400);
     check(run(registry, words("show alice")) == 0);

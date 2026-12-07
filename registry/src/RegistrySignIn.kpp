@@ -1,0 +1,259 @@
+// kpp.net's accounts (README.md, "Accounts"): a code emailed to an address signs in to the account that has it, on the
+// site (a session) or in kpp login (the key of the computer it runs on joins the account's keys, which kpp publish
+// signs with); an address no account has makes one, under a name its owner chooses. Codes, sessions and the limits on
+// sending are kept in the accounts directory and changed under its lock.
+struct RegistrySignIn
+{
+  RegistrySignIn(Registry& registry) : registry(&registry) {}
+
+  // Emails a new code to the address, which replaces the one sent to it before; refused when the address had 5 codes
+  // in the last hour or one in the last 30 seconds, the requester 10 or kpp.net 60 (RegistryLimits).
+  void sendCode(std::StringView typed, std::StringView requester)
+  {
+    std::String address = registryAddress(typed);
+    std::String code = registryNewCode();
+    {
+      RegistryLock lock(this.registry->accounts + "/lock");
+      i64 now = this.registry->seconds();
+      RegistryCode sent = this.code(address);
+      sent.sent = registryWithin(sent.sent, now);
+      if (sent.sent.size() >= 5)
+        throw RegistryError(429, std::toString("kpp.net sent ", address, " five codes in the last hour, as many as it sends ",
+                                               "an address: try again later"));
+      if (!sent.sent.empty() && now - sent.sent.back() < 30)
+        throw RegistryError(429, std::toString("kpp.net sent ", address, " a code ", now - sent.sent.back(),
+                                               " seconds ago: give it a minute to arrive"));
+      RegistryLimits limits = this.limits(now);
+      std::String who = sha256::sha256(requester).hex();
+      if (limits.sent.size() >= 60)
+        throw RegistryError(503, "kpp.net sent 60 codes in the last hour, as many as it sends: try again later");
+      if (limits.of(who) >= 10)
+        throw RegistryError(429, "kpp.net sent 10 codes for your network address in the last hour: try again later");
+      sent.email = address;
+      sent.hash = sha256::sha256(code).hex();
+      sent.expires = now + 15 * 60;
+      sent.tries = 0;
+      sent.sent.push_back(now);
+      limits.note(who, now);
+      registryWriteFile(this.codePath(address), json::writeJsonPretty(sent.json()) + "\n");
+      registryWriteFile(this.registry->accounts + "/limits.json", json::writeJsonPretty(limits.json()) + "\n");
+    }
+    RegistryMail mail;
+    mail.to = address;
+    mail.subject = "kpp.net code: " + registryShownCode(code);
+    mail.text = std::toString("Your kpp.net code: ", registryShownCode(code), "\n\n",
+                              "Type it where you asked for it, on kpp.net or in kpp login. It works once, for 15 minutes.\n\n",
+                              "If you did not ask for a code, ignore this mail: without the code nothing happens.\n\n",
+                              "kpp.net\n");
+    this.registry->send(mail);
+  }
+
+  // Checks a typed code against the last one sent to the address: refused when that one is used, 15 minutes old or
+  // tried wrongly five times, or the typed one is wrong, which counts as a try. Under the caller's lock.
+  void check(const std::String& address, std::StringView typed)
+  {
+    RegistryCode sent = this.code(address);
+    if (sent.hash.empty() || sent.expires <= this.registry->seconds())
+      throw RegistryError(403, std::toString("no code for ", address, " works now (a code works once, for 15 minutes): ",
+                                             "ask for a new one"));
+    if (sent.tries >= 5)
+      throw RegistryError(403, std::toString("five wrong codes for ", address, ": ask for a new one"));
+    std::String digits = registryCodeDigits(typed);
+    if (digits.empty() || sha256::sha256(digits).hex() != sent.hash)
+    {
+      ++sent.tries;
+      registryWriteFile(this.codePath(address), json::writeJsonPretty(sent.json()) + "\n");
+      throw RegistryError(403, std::toString("that is not the code kpp.net sent to ", address, " (", 5 - sent.tries,
+                                             " tries left)"));
+    }
+  }
+
+  // The code worked, and works no more. Under the caller's lock.
+  void used(const std::String& address)
+  {
+    RegistryCode sent = this.code(address);
+    sent.hash.clear();
+    sent.expires = 0;
+    registryWriteFile(this.codePath(address), json::writeJsonPretty(sent.json()) + "\n");
+  }
+
+  RegistryCode code(const std::String& address) const
+  {
+    std::String path = this.codePath(address);
+    if (!registryIsFile(path))
+      return RegistryCode();
+    return RegistryCode::read(json::parseJson(registryReadFile(path)));
+  }
+
+  std::String codePath(const std::String& address) const
+  {
+    return std::toString(this.registry->accounts, "/codes/", sha256::sha256(address).hex(), ".json");
+  }
+
+  // What limits.json says about the last hour.
+  RegistryLimits limits(i64 now) const
+  {
+    std::String path = this.registry->accounts + "/limits.json";
+    RegistryLimits limits;
+    if (registryIsFile(path))
+      limits = RegistryLimits::read(json::parseJson(registryReadFile(path)));
+    limits.prune(now);
+    return limits;
+  }
+
+  // The account whose email is this address (in lower case).
+  bool accountOf(const std::String& address, RegistryMaintainer& out) const
+  {
+    std::filesystem::path directory(this.registry->accounts + "/maintainers");
+    if (!std::filesystem::is_directory(directory))
+      return false;
+    for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(directory))
+    {
+      if (!entry.path().filename().string().endsWith(".json"))
+        continue;
+      RegistryMaintainer m = RegistryMaintainer::read(json::parseJson(registryReadFile(entry.path().string())));
+      if (registryLowerCase(m.email) == address)
+      {
+        out = m;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // A new account of that name for the address, not yet written; refused when the name is no account's or taken.
+  RegistryMaintainer newAccount(const std::String& address, std::StringView name) const
+  {
+    if (!registryMaintainerName(name) || registryReservedAccountName(name))
+      throw RegistryError(400, std::toString("\"", name, "\" is no name for an account: lowercase letters, digits, - and _, ",
+                                             "starting with a letter, 2 to 39 characters, not a word kpp.net keeps"));
+    RegistryMaintainer taken;
+    if (this.registry->readMaintainer(name, taken))
+      throw RegistryError(409, std::toString("the name ", name, " is taken"));
+    RegistryMaintainer m;
+    m.name = std::String(name);
+    m.email = address;
+    return m;
+  }
+
+  // kpp login's first request, POST .../login/code with the address: a code to it.
+  std::String loginCode(const http::HttpRequest& request)
+  {
+    std::Vector<url::UrlQueryParameter> form = request.form();
+    std::String address = registryAddress(registryField(form, "email"));
+    this.sendCode(address, request.remoteAddress);
+    return std::toString("kpp.net sent a code to ", address, ": it works once, for 15 minutes");
+  }
+
+  // kpp login's second, POST .../login/key with the address, the code, the computer's public key and its name, and
+  // for an address no account has, the new account's name: the key joins the account's keys.
+  std::String loginKey(const http::HttpRequest& request)
+  {
+    std::Vector<url::UrlQueryParameter> form = request.form();
+    std::String address = registryAddress(registryField(form, "email"));
+    SshKey key = SshKey::parse(registryField(form, "key"));
+    std::String computer = std::String(registryTrim(registryField(form, "computer")));
+    if (!registryLine(computer, 64))
+      throw RegistryError(400, "the computer's name is one line of at most 64 bytes");
+    std::String name = registryField(form, "name");
+    RegistryLock lock(this.registry->accounts + "/lock");
+    this.check(address, registryField(form, "code"));
+    RegistryMaintainer m;
+    bool made = false;
+    if (!this.accountOf(address, m))
+    {
+      if (name.empty())
+        throw RegistryError(404, std::toString("no account has ", address, " yet: kpp login asks for a name and makes one"));
+      m = this.newAccount(address, name);
+      made = true;
+    }
+    RegistryMaintainer other;
+    if (this.registry->maintainerOf(key, other) && other.name != m.name)
+      throw RegistryError(409, std::toString("the key ", key.fingerprint(), " is ", other.name, "'s: kpp login --key FILE ",
+                                             "adds another one"));
+    if (!m.hasKey(key))
+      m.keys.push_back(RegistryMaintainerKey(key.line(), computer, this.registry->timeText()));
+    this.registry->writeMaintainer(m);
+    this.used(address);
+    if (made)
+      this.log("account", m.name, "");
+    this.log("key", m.name, std::toString(key.fingerprint(), " ", computer));
+    return std::toString("the key ", key.fingerprint(), computer.empty() ? "" : " of ", computer, " signs as ", m.name,
+                         made ? ", a new account" : "");
+  }
+
+  // A new session for the account: the value of its cookie, which only the browser keeps (the file is named by its
+  // SHA-256). Sessions that ended are removed.
+  std::String startSession(std::StringView name)
+  {
+    i64 now = this.registry->seconds();
+    std::filesystem::path directory(this.registry->accounts + "/sessions");
+    if (std::filesystem::is_directory(directory))
+      for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(directory))
+      {
+        std::String path = entry.path().string();
+        if (path.endsWith(".json") && RegistrySession::read(json::parseJson(registryReadFile(path))).expires <= now)
+          std::filesystem::remove(entry.path());
+      }
+    std::String token = registryNewToken();
+    RegistrySession s;
+    s.name = std::String(name);
+    s.expires = now + 30 * 86400;
+    s.form = registryNewToken();
+    registryWriteFile(this.sessionPath(token), json::writeJsonPretty(s.json()) + "\n");
+    return token;
+  }
+
+  // The session the request's cookie names, unless it ended.
+  bool session(const http::HttpRequest& request, RegistrySession& out) const
+  {
+    std::Optional<std::String> token = request.cookie(REGISTRY_SESSION_COOKIE);
+    if (!token.has_value() || token.value().size() != 64 || !registryHexDigits(token.value()))
+      return false;
+    std::String path = this.sessionPath(token.value());
+    if (!registryIsFile(path))
+      return false;
+    out = RegistrySession::read(json::parseJson(registryReadFile(path)));
+    out.file = path;
+    return out.expires > this.registry->seconds();
+  }
+
+  std::String sessionPath(std::StringView token) const
+  {
+    return std::toString(this.registry->accounts, "/sessions/", sha256::sha256(token).hex(), ".json");
+  }
+
+  // A line in the accounts' log (log/YYYY-MM.jsonl there; the store's log is public, this one is not).
+  void log(std::StringView action, std::StringView account, std::StringView what)
+  {
+    std::String time = this.registry->timeText();
+    json::JsonValue line = json::JsonValue::object();
+    line.set("time", time);
+    line.set("action", std::String(action));
+    line.set("account", std::String(account));
+    if (!what.empty())
+      line.set("what", std::String(what));
+    registryAppendLine(std::toString(this.registry->accounts, "/log/", std::StringView(time).substr(0, 7), ".jsonl"),
+                       registryOneLine(line));
+  }
+
+  Registry* registry = nullptr;
+};
+
+const char* REGISTRY_SESSION_COOKIE = "session";
+
+// An address as typed, in lower case; refused unless it is one kpp.net sends to.
+std::String registryAddress(std::StringView typed)
+{
+  std::String address = registryLowerCase(registryTrim(typed));
+  if (!registryEmail(address))
+    throw RegistryError(400, std::toString("\"", registryTrim(typed), "\" is no email address kpp.net sends to"));
+  return address;
+}
+
+// A form's field, empty without one.
+std::String registryField(const std::Vector<url::UrlQueryParameter>& form, std::StringView name)
+{
+  const std::String* value = url::findUrlQueryParameter(form, name);
+  return value ? *value : std::String();
+}

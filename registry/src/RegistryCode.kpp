@@ -1,0 +1,38 @@
+// The sign-in code last sent to an address, which the accounts directory keeps in codes/HASH.json (HASH: the hex
+// SHA-256 of the address): the code's SHA-256, when it stops working, the wrong tries at it, and when codes were sent
+// to the address in the last hour, which the next one counts against.
+struct RegistryCode
+{
+  static RegistryCode read(const json::JsonValue& j)
+  {
+    RegistryCode c;
+    c.email = j["email"].asString();
+    c.hash = j["hash"].asString();
+    c.expires = j["expires"].asInteger();
+    c.tries = i32(j["tries"].asInteger());
+    const json::JsonValue& sent = j["sent"];
+    for (i32 i = 0; i < sent.size(); ++i)
+      c.sent.push_back(sent[i].asInteger());
+    return c;
+  }
+
+  json::JsonValue json() const
+  {
+    json::JsonValue j = json::JsonValue::object();
+    j.set("email", this.email);
+    j.set("hash", this.hash);
+    j.set("expires", this.expires);
+    j.set("tries", i64(this.tries));
+    json::JsonValue sent = json::JsonValue::array();
+    for (i64 t : this.sent)
+      sent.push(t);
+    j.set("sent", sent);
+    return j;
+  }
+
+  std::String email;          // in lower case
+  std::String hash;           // the code's SHA-256 in hex; empty once used
+  i64 expires = 0;            // seconds since 1970
+  i32 tries = 0;              // wrong ones
+  std::Vector<i64> sent;      // when codes went to the address, in the last hour
+};

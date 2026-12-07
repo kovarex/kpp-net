@@ -1,0 +1,338 @@
+// The account pages registry.cgi serves under /account (README.md, "Accounts"): sign in with a code emailed to you,
+// then your account's keys and libraries. They take the site's stylesheet; every form posts back to registry.cgi.
+
+constexpr html::HtmlTemplate registryPage{R"(<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{title}} - kpp.net</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header><a class="home" href="/index.html">kpp</a> <nav><a href="/index.html#documentation">Documentation</a> <a href="/libraries/index.html">Libraries</a> <a href="{{account}}">Account</a></nav></header>
+<main>
+{{content}}
+</main>
+</body>
+</html>
+)"};
+
+constexpr html::HtmlTemplate registryErrorLine{R"(<p class="error"><strong>{{text}}</strong></p>
+)"};
+
+constexpr html::HtmlTemplate registrySignInPage{R"(<h1>Sign in</h1>
+{{error}}<p>kpp.net emails you a code. An address it does not know yet makes a new account, under a name you choose.</p>
+<form method="post" action="{{action}}">
+<input type="hidden" name="return" value="{{back}}">
+<p><label>Email <input type="email" name="email" value="{{email}}" required autofocus></label></p>
+<p><button>Email me a code</button></p>
+</form>
+)"};
+
+constexpr html::HtmlTemplate registryCodePage{R"(<h1>Check your email</h1>
+{{error}}<p>kpp.net sent a code to <strong>{{email}}</strong>. It works once, for 15 minutes.</p>
+<form method="post" action="{{action}}">
+<input type="hidden" name="email" value="{{email}}">
+<input type="hidden" name="return" value="{{back}}">
+<p><label>Code <input name="code" inputmode="numeric" autocomplete="one-time-code" required autofocus></label></p>
+<p><button>Sign in</button></p>
+</form>
+<p><a href="{{again}}">Another address, or a new code</a></p>
+)"};
+
+constexpr html::HtmlTemplate registryNewAccountPage{R"(<h1>A new account</h1>
+{{error}}<p>No account has <strong>{{email}}</strong> yet. Choose the name kpp.net shows for you, on the forum and on the libraries you publish: lowercase letters, digits, - and _, starting with a letter, 2 to 39 characters. Everyone sees it; the address stays with kpp.net.</p>
+<form method="post" action="{{action}}">
+<input type="hidden" name="email" value="{{email}}">
+<input type="hidden" name="code" value="{{code}}">
+<input type="hidden" name="return" value="{{back}}">
+<p><label>Name <input name="name" value="{{name}}" required autofocus></label></p>
+<p><button>Make the account</button></p>
+</form>
+)"};
+
+constexpr html::HtmlTemplate registryAccountPage{R"(<h1>{{name}}</h1>
+<p>Signed in with {{email}}, which kpp.net keeps to itself.</p>
+<h2>Keys</h2>
+<p>kpp publish signs each release with one of these keys. <code>kpp login</code> adds the key of the computer it runs on.</p>
+{{keys}}
+<h2>Libraries</h2>
+{{libraries}}
+<form method="post" action="{{signOut}}">
+<input type="hidden" name="form" value="{{form}}">
+<p><button>Sign out</button></p>
+</form>
+)"};
+
+constexpr html::HtmlTemplate registryKeyTable{R"(<table class="keys">
+<thead><tr><th>Computer</th><th>Key</th><th>Added</th><th></th></tr></thead>
+<tbody>
+{{rows}}</tbody>
+</table>
+)"};
+
+constexpr html::HtmlTemplate registryKeyRow{R"(<tr><td>{{computer}}</td><td><code>{{fingerprint}}</code></td><td>{{added}}</td><td><form method="post" action="{{action}}"><input type="hidden" name="form" value="{{form}}"><input type="hidden" name="key" value="{{fingerprint}}"><button>Remove</button></form></td></tr>
+)"};
+
+constexpr html::HtmlTemplate registryNoKeys{R"(<p>No keys yet: run <code>kpp login</code> on the computer you publish from.</p>
+)"};
+
+constexpr html::HtmlTemplate registryLibraryItem{R"(<li><a href="/libraries/{{name}}.html">{{name}}</a> {{role}}</li>
+)"};
+
+constexpr html::HtmlTemplate registryLibraryList{R"(<ul>
+{{items}}</ul>
+)"};
+
+constexpr html::HtmlTemplate registryNoLibraries{R"(<p>None yet: <code>kpp publish</code> in a library's directory publishes it, and whoever first publishes a name owns it.</p>
+)"};
+
+// One request to the pages: base is registry.cgi's own path (/registry.cgi), route what follows it (/account/code).
+// A page of kpp.net that sends someone to sign in names itself as return (/registry.cgi/account?return=/forum/...): the
+// forms carry it, and signing in goes back there. The session's cookie is kpp.net's whole site's (Path=/), which the
+// forum reads too.
+struct RegistryAccountPages
+{
+  RegistryAccountPages(Registry& registry, std::StringView base) : signIn(registry), base(base) {}
+
+  void handle(const http::HttpRequest& request, http::HttpResponse& response, std::StringView route)
+  {
+    response.setHeader("Content-Type", "text/html; charset=utf-8");
+    response.setHeader("Cache-Control", "no-store");
+    response.setHeader("Content-Security-Policy",
+                       "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; "
+                       "base-uri 'none'");
+    response.setHeader("X-Frame-Options", "DENY");
+    response.setHeader("Referrer-Policy", "same-origin");
+    if (route == "/account" && (request.method == "GET" || request.method == "HEAD"))
+    {
+      const std::String* back = request.parameter("return");
+      this.back = back ? registryLocalPath(*back) : std::String();
+      RegistrySession session;
+      if (!this.signIn.session(request, session))
+        this.signInPage(response, "", "");
+      else if (!this.back.empty())
+        response.redirect(this.back);
+      else
+        this.accountPage(response, session);
+      return;
+    }
+    if (request.method != "POST")
+    {
+      response.redirect(this.base + "/account");
+      return;
+    }
+    // A browser names the page a form comes from; one from another site's page is refused.
+    const std::String* origin = request.header("origin");
+    if (origin && *origin != this.signIn.registry->site)
+    {
+      response.status = 403;
+      this.page(response, "Refused", registryErrorLine.render({{"text", "That form came from another site."}}));
+      return;
+    }
+    std::Vector<url::UrlQueryParameter> form = request.form();
+    this.back = registryLocalPath(registryField(form, "return"));
+    if (route == "/account/code")
+      this.code(request, response, form);
+    else if (route == "/account/verify")
+      this.verify(response, form);
+    else if (route == "/account/remove-key" || route == "/account/sign-out")
+      this.change(request, response, form, route);
+    else
+      response.redirect(this.base + "/account");
+  }
+
+  // POST /account/code: a code to the address.
+  void code(const http::HttpRequest& request, http::HttpResponse& response, const std::Vector<url::UrlQueryParameter>& form)
+  {
+    std::String email = registryField(form, "email");
+    try
+    {
+      this.signIn.sendCode(email, request.remoteAddress);
+    }
+    catch (const RegistryError& e)
+    {
+      response.status = e.status;
+      this.signInPage(response, email, e.what());
+      return;
+    }
+    this.codePage(response, registryLowerCase(registryTrim(email)), "");
+  }
+
+  // POST /account/verify: the code signs in to the address's account; for an address no account has, the name makes
+  // one.
+  void verify(http::HttpResponse& response, const std::Vector<url::UrlQueryParameter>& form)
+  {
+    std::String email = registryField(form, "email");
+    std::String typed = registryField(form, "code");
+    std::String name = registryTrim(registryField(form, "name"));
+    std::String address;
+    try
+    {
+      address = registryAddress(email);
+    }
+    catch (const RegistryError& e)
+    {
+      response.status = e.status;
+      this.signInPage(response, email, e.what());
+      return;
+    }
+    RegistryLock lock(this.signIn.registry->accounts + "/lock");
+    try
+    {
+      this.signIn.check(address, typed);
+    }
+    catch (const RegistryError& e)
+    {
+      response.status = e.status;
+      this.codePage(response, address, e.what());
+      return;
+    }
+    RegistryMaintainer m;
+    if (!this.signIn.accountOf(address, m))
+    {
+      if (name.empty())
+      {
+        this.newAccountPage(response, address, typed, "", "");
+        return;
+      }
+      try
+      {
+        m = this.signIn.newAccount(address, name);
+      }
+      catch (const RegistryError& e)
+      {
+        response.status = e.status;
+        this.newAccountPage(response, address, typed, name, e.what());
+        return;
+      }
+      this.signIn.registry->writeMaintainer(m);
+      this.signIn.log("account", m.name, "");
+    }
+    this.signIn.used(address);
+    std::String token = this.signIn.startSession(m.name);
+    this.signIn.log("signed in", m.name, "");
+    http::HttpCookieOptions options;
+    options.path = "/";
+    options.maxAgeSeconds = std::Optional<i64>(30 * 86400);
+    options.secure = this.signIn.registry->site.startsWith("https://");
+    options.sameSite = "Lax";
+    response.setCookie(REGISTRY_SESSION_COOKIE, token, options);
+    response.redirect(this.back.empty() ? this.base + "/account" : this.back);
+  }
+
+  // POST /account/remove-key and /account/sign-out, from the account page's forms, which carry the session's token.
+  void change(const http::HttpRequest& request, http::HttpResponse& response, const std::Vector<url::UrlQueryParameter>& form,
+              std::StringView route)
+  {
+    RegistrySession session;
+    if (!this.signIn.session(request, session))
+    {
+      response.redirect(this.base + "/account");
+      return;
+    }
+    if (registryField(form, "form") != session.form)
+    {
+      response.status = 403;
+      this.page(response, "Refused", registryErrorLine.render({{"text", "That form is from an older page: load the account page again."}}));
+      return;
+    }
+    if (route == "/account/sign-out")
+    {
+      std::filesystem::remove(std::filesystem::path(session.file));
+      response.deleteCookie(REGISTRY_SESSION_COOKIE, "/");
+      response.redirect(this.base + "/account");
+      return;
+    }
+    std::String fingerprint = registryField(form, "key");
+    RegistryLock lock(this.signIn.registry->accounts + "/lock");
+    RegistryMaintainer m;
+    if (this.signIn.registry->readMaintainer(session.name, m))
+    {
+      std::Vector<RegistryMaintainerKey> kept;
+      for (const RegistryMaintainerKey& k : m.keys)
+        if (SshKey::parse(k.key).fingerprint() != fingerprint)
+          kept.push_back(k);
+      if (kept.size() != m.keys.size())
+      {
+        m.keys = kept;
+        this.signIn.registry->writeMaintainer(m);
+        this.signIn.log("key removed", m.name, fingerprint);
+      }
+    }
+    response.redirect(this.base + "/account");
+  }
+
+  void signInPage(http::HttpResponse& response, std::StringView email, std::StringView error)
+  {
+    this.page(response, "Sign in",
+              registrySignInPage.render({{"error", this.error(error)}, {"action", this.base + "/account/code"}, {"email", email},
+                                         {"back", this.back}}));
+  }
+
+  void codePage(http::HttpResponse& response, std::StringView address, std::StringView error)
+  {
+    this.page(response, "Check your email",
+              registryCodePage.render({{"error", this.error(error)}, {"email", address}, {"action", this.base + "/account/verify"},
+                                       {"back", this.back}, {"again", this.again()}}));
+  }
+
+  void newAccountPage(http::HttpResponse& response, std::StringView address, std::StringView code, std::StringView name,
+                      std::StringView error)
+  {
+    this.page(response, "A new account",
+              registryNewAccountPage.render({{"error", this.error(error)}, {"email", address}, {"action", this.base + "/account/verify"},
+                                             {"code", code}, {"name", name}, {"back", this.back}}));
+  }
+
+  void accountPage(http::HttpResponse& response, const RegistrySession& session)
+  {
+    RegistryMaintainer m;
+    if (!this.signIn.registry->readMaintainer(session.name, m))
+    {
+      this.signInPage(response, "", "");
+      return;
+    }
+    html::SafeHtml rows;
+    for (const RegistryMaintainerKey& k : m.keys)
+      rows << registryKeyRow.render({{"computer", k.computer.empty() ? std::String("(added by the admin)") : k.computer},
+                                     {"fingerprint", SshKey::parse(k.key).fingerprint()},
+                                     {"added", std::StringView(k.added).substr(0, 10)},
+                                     {"action", this.base + "/account/remove-key"},
+                                     {"form", session.form}});
+    html::SafeHtml keys = m.keys.empty() ? registryNoKeys.render({}) : registryKeyTable.render({{"rows", rows}});
+    html::SafeHtml items;
+    for (const RegistryOwners& owners : this.signIn.registry->librariesOf(m.name))
+    {
+      bool owner = false;
+      for (const std::String& o : owners.owners)
+        owner = owner || o == m.name;
+      items << registryLibraryItem.render({{"name", owners.name}, {"role", owner ? "(owner)" : "(maintainer)"}});
+    }
+    html::SafeHtml libraries = items.str().empty() ? registryNoLibraries.render({}) : registryLibraryList.render({{"items", items}});
+    this.page(response, m.name,
+              registryAccountPage.render({{"name", m.name}, {"email", m.email}, {"keys", keys}, {"libraries", libraries},
+                                          {"signOut", this.base + "/account/sign-out"}, {"form", session.form}}));
+  }
+
+  // The sign-in page again, with the page to go back to.
+  std::String again() const
+  {
+    return this.back.empty() ? this.base + "/account" : std::toString(this.base, "/account?return=", url::urlEncode(this.back));
+  }
+
+  html::SafeHtml error(std::StringView text) const
+  {
+    return text.empty() ? html::SafeHtml() : registryErrorLine.render({{"text", text}});
+  }
+
+  void page(http::HttpResponse& response, std::StringView title, const html::SafeHtml& content)
+  {
+    response.body = registryPage.render({{"title", title}, {"account", this.base + "/account"}, {"content", content}}).str();
+  }
+
+  RegistrySignIn signIn;
+  std::String base;
+  std::String back; // the page of kpp.net to go back to after signing in; "": the account page
+};

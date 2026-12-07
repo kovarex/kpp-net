@@ -1,6 +1,6 @@
-// A maintainer on kpp.net (library-registry.md, decision 9): a name, an email kpp.net keeps private, and the Ed25519
-// keys they sign with. The accounts directory keeps each in maintainers/NAME.json; the admin gives a name to someone
-// else and removes releases.
+// A maintainer on kpp.net, an account (library-registry.md, decision 9): a name, an email kpp.net keeps private and
+// sends sign-in codes to, and the Ed25519 keys they sign releases with, one per computer. The accounts directory keeps
+// each in maintainers/NAME.json; the admin gives a name to someone else and removes releases.
 struct RegistryMaintainer
 {
   static RegistryMaintainer read(const json::JsonValue& j)
@@ -11,7 +11,7 @@ struct RegistryMaintainer
     m.admin = j["admin"].asBool();
     const json::JsonValue& keys = j["keys"];
     for (i32 i = 0; i < keys.size(); ++i)
-      m.keys.push_back(keys[i].asString());
+      m.keys.push_back(RegistryMaintainerKey::read(keys[i]));
     return m;
   }
 
@@ -22,16 +22,16 @@ struct RegistryMaintainer
     j.set("email", this.email);
     j.set("admin", this.admin);
     json::JsonValue keys = json::JsonValue::array();
-    for (const std::String& k : this.keys)
-      keys.push(k);
+    for (const RegistryMaintainerKey& k : this.keys)
+      keys.push(k.json());
     j.set("keys", keys);
     return j;
   }
 
   bool hasKey(const SshKey& key) const
   {
-    for (const std::String& line : this.keys)
-      if (SshKey::parse(line).blob == key.blob)
+    for (const RegistryMaintainerKey& k : this.keys)
+      if (SshKey::parse(k.key).blob == key.blob)
         return true;
     return false;
   }
@@ -39,5 +39,5 @@ struct RegistryMaintainer
   std::String name;
   std::String email;
   bool admin = false;
-  std::Vector<std::String> keys; // "ssh-ed25519 AAAA..." lines, without comments
+  std::Vector<RegistryMaintainerKey> keys;
 };

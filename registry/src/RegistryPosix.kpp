@@ -2,3 +2,10 @@ requires config::platform != Platform::Windows;
 // The C library's umask, which registry.cgi sets to 002 (README.md, "The admin's commands"): the web server's user writes
 // the store and the accounts, and the admin, in their group, can still change what it wrote.
 extern "C" std::posix::mode_t umask(std::posix::mode_t mask);
+
+// The system's cryptographically secure bytes, at most 256 a call (registryRandomBytes).
+extern "C" int getentropy(void* buffer, size_t length);
+
+// A program run by the shell with its standard input a pipe from this one, and its exit status (registrySendmail).
+extern "C" FILE* popen(const char* command, const char* mode);
+extern "C" int pclose(FILE* stream);

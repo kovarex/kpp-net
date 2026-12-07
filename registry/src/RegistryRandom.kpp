@@ -1,0 +1,38 @@
+// Bytes from the system's cryptographically secure generator, for sign-in codes, sessions and their forms' tokens:
+// getentropy, or the Windows C runtime's rand_s. A generator that fails refuses the request, so nothing guessable is
+// ever handed out.
+std::String registryRandomBytes(u64 n)
+{
+  std::String bytes(n, '\0');
+  if constexpr (config::platform == Platform::Windows)
+  {
+    for (u64 at = 0; at < n; at += 4)
+    {
+      unsigned int value = 0;
+      if (rand_s(&value) != 0)
+        throw RegistryError(500, "the system gave no random bytes (rand_s)");
+      for (u64 k = 0; k < 4 && at + k < n; ++k)
+        bytes[at + k] = char(u8(u64(value) >> (8 * k)));
+    }
+    return bytes;
+  }
+  for (u64 at = 0; at < n; at += 256)
+    if (getentropy(&bytes[at], std::min(n - at, u64(256))) != 0)
+      throw RegistryError(500, "the system gave no random bytes (getentropy)");
+  return bytes;
+}
+
+// A sign-in code: 8 decimal digits, the remainder of 8 random bytes (a bias below 2^-37).
+std::String registryNewCode()
+{
+  u64 n = 0;
+  for (char c : registryRandomBytes(8))
+    n = (n << 8) | u64(u8(c));
+  std::String code = std::toString(n % 100000000);
+  while (code.size() < 8)
+    code = "0" + code;
+  return code;
+}
+
+// A token for a cookie or a form: 32 random bytes as hex.
+std::String registryNewToken() { return registryHex(registryRandomBytes(32)); }

@@ -26,9 +26,9 @@ The design is in kpp's
      ```
 2. **The library registry**: step 7 below. kpp's deploy script fetched once, registry.cgi installed
    with it from kpp-net's latest release, its two directories set up, you added as its admin with
-   your key, then zlib's and minizip's first releases published with that key. Publishing needs kpp
-   0.2.2260 or later, which publishes over HTTPS (`kpp --help` shows
-   `kpp publish (--registry URL | --store DIR)`).
+   your key, then zlib's and minizip's first releases published with that key, and kpp.net's SPF
+   record for the accounts' mail. Publishing needs kpp 0.2.2260 or later, which publishes over HTTPS
+   (`kpp --help` shows `kpp publish (--registry URL | --store DIR)`).
 3. **CI's key for publishing**: step 8 below. It sets the secret `KPP_NET_SSH_KEY` and the
    variables `KPP_NET_SSH` (`kpp_kovarex@ssh.<host>.nearlyfreespeech.net`) and
    `KPP_NET_KNOWN_HOSTS`. CI publishes kpp's packages and the SDL3 mirror from then on.
@@ -203,6 +203,17 @@ app").
    minizip's zlib comes from kpp.net. https://kpp.net/registry/index/zlib.json then lists the
    release, and the month's log (https://kpp.net/registry/log/YYYY-MM.jsonl) has a line for each.
    Tell the coordinator when both are published.
+6. **The accounts' mail.** registry.cgi mails sign-in codes from `registry@kpp.net` through NFS's
+   `/usr/bin/sendmail`, the one way a site's mail goes out
+   ([NFS's FAQ](https://faq.nearlyfreespeech.net/section/email/sendemail#sendemail)). So that they
+   arrive, and not in spam folders, kpp.net's SPF record (its TXT record that starts with `v=spf1`,
+   where kpp.net's DNS is kept) names NFS's servers for mail from member sites: add
+   `include:sites.nearlyfreespeech.net` beside what your own mail's host has there, as in
+   `v=spf1 include:<your mail host's> include:sites.nearlyfreespeech.net ~all`
+   ([NFS's FAQ](https://faq.nearlyfreespeech.net/section/email/spfsender#spfsender); not
+   `include:nearlyfreespeech.net`). Then sign in at https://kpp.net/registry.cgi/account with your
+   email: the code comes from registry@kpp.net, and the page lists your keys. Bounces go to
+   registry@kpp.net, so an alias of it at your mail's host shows them.
 
 ## 8. CI's access to kpp.net (kovarex)
 kpp's CI writes kpp's packages to `registry/kpp/` with kpp's

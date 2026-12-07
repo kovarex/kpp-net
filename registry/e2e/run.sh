@@ -4,7 +4,8 @@
 # protected/registry/ (scripts reach it, the web does not), the CGI run as the web server's user and the admin's
 # commands as another user in that user's group. kpp publish sends the zlib and minizip ports to it over https, signed
 # by maintainers the admin added; a program builds from the registry, kpp downloading the releases, moves to a new
-# release with kpp update, and builds again from kpp's cache with the server stopped.
+# release with kpp update, and builds again from kpp's cache with the server stopped. The accounts: a code mailed by a
+# stand-in sendmail signs in on the account pages, and kpp login's two requests add a computer's key.
 #
 # usage: e2e/run.sh KPP ZLIB MINIZIP
 #   As root on Linux (it adds the user kppadmin), with Debian's or Ubuntu's apache2, openssl, curl and ssh-keygen. KPP
@@ -135,6 +136,16 @@ as_admin "$home/public/registry.cgi" maintainer bob --email bob@example.invalid 
 # (carol has a key, and is no maintainer)
 
 step "Apache on $url"
+# sendmail as registry.cgi runs it (sendmail -t -i -f FROM, the mail on its input): each mail kept in mail/, its
+# arguments on its first line.
+mkdir "$work/mail"
+chown "$web:$web" "$work/mail"
+cat >"$work/sendmail" <<'EOF2'
+#!/bin/sh
+mail=$(dirname "$0")/mail
+{ echo "arguments: $*"; cat; } >"$mail/$(ls "$mail" | wc -l).txt"
+EOF2
+chmod 755 "$work/sendmail"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj /CN=localhost \
   -addext subjectAltName=DNS:localhost -keyout "$work/tls/key.pem" -out "$work/tls/cert.pem" 2>/dev/null
 export CURL_CA_BUNDLE="$work/tls/cert.pem" # kpp's curl and this script's trust it
@@ -179,6 +190,8 @@ DocumentRoot $home/public
 </Directory>
 SetEnv KPP_REGISTRY_STORE $home/public/registry
 SetEnv KPP_REGISTRY_ACCOUNTS $home/protected/registry
+SetEnv KPP_REGISTRY_SITE $url
+SetEnv KPP_REGISTRY_SENDMAIL $work/sendmail
 EOF
 apache2 -f "$apache/httpd.conf" -k start
 for i in $(seq 50); do
@@ -247,6 +260,60 @@ step "alice publishes minizip, which takes zlib from the registry"
 publish "$work/minizip" alice || fail "kpp publish of minizip: $(cat "$work/out")"
 has "published minizip 2021.5.26#$mr (sha256-tree:" "$work/out"
 locks "$work/minizip/build.lock" zlib "1.3.2#$zr"
+
+step "accounts: alice signs in on the site with a code from her mail"
+get 200 registry.cgi/account
+has "Email me a code" "$work/body"
+back="/registry/index/zlib.json?from=e2e"
+get 200 registry.cgi/account/code -H "Origin: $url" --data-urlencode email=Alice@example.invalid \
+  --data-urlencode "return=$back"
+has "kpp.net sent a code to <strong>alice@example.invalid</strong>" "$work/body"
+mail="$work/mail/0.txt"
+[ -f "$mail" ] || fail "no mail in $work/mail"
+has "arguments: -t -i -f registry@kpp.net" "$mail"
+has "To: alice@example.invalid" "$mail"
+code=$(sed -n 's/^Subject: kpp\.net code: \([0-9]\{4\}\) \([0-9]\{4\}\)$/\1\2/p' "$mail")
+[ -n "$code" ] || fail "the mail has no code: $(cat "$mail")"
+get 403 registry.cgi/account/verify -H "Origin: https://elsewhere.invalid" --data-urlencode email=alice@example.invalid \
+  --data-urlencode "code=$code"
+has "That form came from another site." "$work/body"
+get 303 registry.cgi/account/verify -H "Origin: $url" -c "$work/cookies" --data-urlencode email=alice@example.invalid \
+  --data-urlencode "code=$code" --data-urlencode "return=$back"
+grep -q -i "^location: $back" "$work/headers" || fail "the sign-in went to $(grep -i '^location:' "$work/headers")"
+grep -q -i '^set-cookie: session=[0-9a-f]\{64\}; Max-Age=2592000; Path=/; HttpOnly; Secure; SameSite=Lax' "$work/headers" ||
+  fail "the session's cookie: $(grep -i '^set-cookie:' "$work/headers")"
+get 403 registry.cgi/account/verify -H "Origin: $url" --data-urlencode email=alice@example.invalid --data-urlencode "code=$code"
+has "no code for alice@example.invalid works now" "$work/body"
+get 200 registry.cgi/account -b "$work/cookies"
+has "<h1>alice</h1>" "$work/body"
+has "<code>$(ssh-keygen -lf "$work/keys/alice.pub" | cut -d' ' -f2)</code>" "$work/body"
+has ">zlib</a> (owner)" "$work/body"
+has ">minizip</a> (owner)" "$work/body"
+form=$(sed -n 's/.*name="form" value="\([0-9a-f]\{64\}\)".*/\1/p' "$work/body" | head -n 1)
+[ -n "$form" ] || fail "the account page has no form token"
+for file in "$home/protected/registry/sessions/"*.json "$home/protected/registry/codes/"*.json; do
+  [ "$(stat -c %U:%G:%a "$file")" = "$web:$web:664" ] || fail "$file is $(stat -c %U:%G:%a "$file"), not $web:$web:664"
+done
+get 403 registry.cgi/account/sign-out -H "Origin: $url" -b "$work/cookies" --data-urlencode form=0
+get 303 registry.cgi/account/sign-out -H "Origin: $url" -b "$work/cookies" -c "$work/cookies" --data-urlencode "form=$form"
+grep -q -i '^set-cookie: session=; Max-Age=0; Path=/' "$work/headers" || fail "signing out: $(cat "$work/headers")"
+get 200 registry.cgi/account -b "$work/cookies"
+has "Email me a code" "$work/body"
+
+step "accounts: kpp login's requests make dave's account with his computer's key"
+ssh-keygen -q -t ed25519 -N "" -C dave -f "$work/keys/dave"
+get 200 registry.cgi/login/code --data-urlencode email=dave@example.invalid
+has "kpp.net sent a code to dave@example.invalid" "$work/body"
+code=$(sed -n 's/^Subject: kpp\.net code: \([0-9]\{4\}\) \([0-9]\{4\}\)$/\1\2/p' "$work/mail/1.txt")
+get 404 registry.cgi/login/key --data-urlencode email=dave@example.invalid --data-urlencode "code=$code" \
+  --data-urlencode "key=$(cat "$work/keys/dave.pub")" --data-urlencode computer=e2e
+has "no account has dave@example.invalid yet" "$work/body"
+get 200 registry.cgi/login/key --data-urlencode email=dave@example.invalid --data-urlencode "code=$code" \
+  --data-urlencode "key=$(cat "$work/keys/dave.pub")" --data-urlencode computer=e2e --data-urlencode name=dave
+has "of e2e signs as dave, a new account" "$work/body"
+as_admin "$home/public/registry.cgi" show dave >"$work/out"
+has "maintainer dave, dave@example.invalid" "$work/out"
+has "$(ssh-keygen -lf "$work/keys/dave.pub" | cut -d' ' -f2) e2e " "$work/out"
 
 step "a program built from the registry"
 cp -R "$here/app" "$work/app"

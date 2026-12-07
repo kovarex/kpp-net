@@ -1,0 +1,500 @@
+// kpp.net's accounts: kpp login's two requests and the account pages, against a registry under the temporary
+// directory whose mail stays in its outbox and whose clock the tests move.
+
+// A registry in a directory named after the test, with the maintainers named, each with their fixture address and no
+// key; its clock 2026-12-07 00:00 UTC.
+test Registry registryTestAccounts(std::StringView test, std::Vector<std::String> maintainers)
+{
+  std::filesystem::path root =
+    std::filesystem::temp_directory_path() / std::filesystem::path(std::toString("kpp-registry-", test));
+  std::filesystem::remove_all(root);
+  Registry registry;
+  registry.store = (root / std::filesystem::path("store")).string();
+  registry.accounts = (root / std::filesystem::path("accounts")).string();
+  registry.site = "https://registry.test";
+  registry.keepMail = true;
+  registry.clock = 1796601600;
+  registry.init();
+  for (const std::String& m : maintainers)
+  {
+    std::Vector<std::String> args = {"maintainer", m, "--email", m + "@fixture.test"};
+    require(registryCommand(registry, args) == 0);
+  }
+  return registry;
+}
+
+// name=value&..., each value URL-encoded.
+test std::String registryTestForm(std::Vector<std::String> fields)
+{
+  std::String body;
+  for (std::ContainerSize i = 0; i + 1 < fields.size(); i += 2)
+  {
+    if (!body.empty())
+      body << "&";
+    body << fields[i] << "=" << url::urlEncode(fields[i + 1]);
+  }
+  return body;
+}
+
+// A form posted to registry.cgi's path, as a browser or kpp login sends it, from 192.0.2.1.
+test http::HttpRequest registryTestPost(std::StringView path, std::StringView body)
+{
+  http::HttpRequest request;
+  request.method = "POST";
+  request.path = std::String(path);
+  request.remoteAddress = "192.0.2.1";
+  http::HttpHeader type;
+  type.name = "content-type";
+  type.value = "application/x-www-form-urlencoded";
+  request.headers.push_back(type);
+  request.body = std::String(body);
+  return request;
+}
+
+test http::HttpResponse registryTestAnswer(Registry& registry, const http::HttpRequest& request)
+{
+  http::HttpResponse response;
+  registry.handle(request, response);
+  return response;
+}
+
+// The code of the last mail sent, its digits only.
+test std::String registryTestCode(const Registry& registry)
+{
+  require(!registry.outbox.empty());
+  std::StringView subject = registry.outbox.back().subject;
+  require(subject.startsWith("kpp.net code: "), subject);
+  return registryCodeDigits(subject.substr(14));
+}
+
+// kpp login's requests: a code to an address, then the code with the computer's key.
+suite Accounts
+{
+  http::HttpResponse askCode(Registry& registry, std::StringView address, std::StringView from = "192.0.2.1")
+  {
+    http::HttpRequest request = registryTestPost("/registry.cgi/login/code", registryTestForm({"email", std::String(address)}));
+    request.remoteAddress = std::String(from);
+    return registryTestAnswer(registry, request);
+  }
+
+  http::HttpResponse login(Registry& registry, std::Vector<std::String> fields)
+  {
+    return registryTestAnswer(registry, registryTestPost("/registry.cgi/login/key", registryTestForm(fields)));
+  }
+
+  bool has(std::StringView text, std::StringView part) { return text.find(part) != std::StringView::npos; }
+
+  // A code to an account's address, then the code with this computer's key: the key joins the account's keys, with the
+  // computer's name and the time, and signs as the account; the code works once.
+  test LoginAddsTheComputersKey
+  {
+    Registry registry = registryTestAccounts("login-key", {"alice"});
+    http::HttpResponse sent = askCode(registry, " Alice@Fixture.test ");
+    check(sent.status == 200, sent.body);
+    check(has(sent.body, "kpp.net sent a code to alice@fixture.test"), sent.body);
+    require(registry.outbox.size() == 1);
+    check(registry.outbox[0].to == "alice@fixture.test");
+    std::String code = registryTestCode(registry);
+    check(code.size() == 8, code);
+    check(has(registry.outbox[0].text, std::toString("Your kpp.net code: ", registryShownCode(code), "\n")),
+          registry.outbox[0].text);
+    std::String key = registryReadFile("fixture/keys/alice.pub");
+    std::Vector<std::String> fields = {"email", "alice@fixture.test", "code", code, "key", key, "computer", "laptop"};
+    http::HttpResponse added = login(registry, fields);
+    check(added.status == 200, added.body);
+    check(has(added.body, std::toString("the key ", SshKey::parse(key).fingerprint(), " of laptop signs as alice\n")),
+          added.body);
+    RegistryMaintainer m;
+    require(registry.readMaintainer("alice", m));
+    require(m.keys.size() == 1);
+    check(m.keys[0].key == SshKey::parse(key).line());
+    check(m.keys[0].computer == "laptop");
+    check(m.keys[0].added == "2026-12-07T00:00:00Z", m.keys[0].added);
+    RegistryMaintainer signer;
+    check(registry.maintainerOf(SshKey::parse(key), signer) && signer.name == "alice");
+    http::HttpResponse again = login(registry, fields);
+    check(again.status == 403, again.body);
+    check(has(again.body, "no code for alice@fixture.test works now"), again.body);
+  }
+
+  // An address no account has: without a name the request is refused and the code keeps working; a name that is no
+  // account's, kept or taken is refused too; a free one makes the account, with the key.
+  test LoginMakesAnAccount
+  {
+    Registry registry = registryTestAccounts("login-account", {"alice"});
+    check(askCode(registry, "newcomer@fixture.test").status == 200);
+    std::String key = registryReadFile("fixture/keys/bob.pub");
+    std::Vector<std::String> fields = {"email", "newcomer@fixture.test", "code", registryTestCode(registry), "key", key,
+                                       "computer", "desk"};
+    http::HttpResponse noName = login(registry, fields);
+    check(noName.status == 404, noName.body);
+    check(has(noName.body, "no account has newcomer@fixture.test yet"), noName.body);
+    for (std::StringView name : {"Newcomer", "admin", "x", "9lives", "alice"})
+    {
+      std::Vector<std::String> named = fields;
+      named.push_back("name");
+      named.push_back(std::String(name));
+      http::HttpResponse refused = login(registry, named);
+      check(refused.status == (name == "alice" ? 409 : 400), std::toString(name, ": ", refused.body));
+    }
+    fields.push_back("name");
+    fields.push_back("newcomer");
+    http::HttpResponse made = login(registry, fields);
+    check(made.status == 200, made.body);
+    check(made.body.endsWith(" of desk signs as newcomer, a new account\n"), made.body);
+    RegistryMaintainer m;
+    require(registry.readMaintainer("newcomer", m));
+    check(m.email == "newcomer@fixture.test");
+    check(m.keys.size() == 1);
+    check(!m.admin);
+    std::String log = registryReadFile(registry.accounts + "/log/2026-12.jsonl");
+    check(has(log, "\"account\": \"newcomer\""), log);
+    check(has(log, "\"action\": \"account\""), log);
+    check(has(log, "\"action\": \"key\""), log);
+  }
+
+  // A wrong code is a try: after five, not even the right one works. A code ends after 15 minutes. A new code works,
+  // typed as the mail shows it.
+  test WrongCodesAndExpiry
+  {
+    Registry registry = registryTestAccounts("wrong-codes", {"alice"});
+    std::String key = registryReadFile("fixture/keys/alice.pub");
+    check(askCode(registry, "alice@fixture.test").status == 200);
+    std::String code = registryTestCode(registry);
+    std::String wrong = code == "00000000" ? std::String("11111111") : std::String("00000000");
+    for (i32 left = 4; left >= 0; --left)
+    {
+      http::HttpResponse r = login(registry, {"email", "alice@fixture.test", "code", wrong, "key", key});
+      check(r.status == 403, r.body);
+      check(has(r.body, std::toString("(", left, " tries left)")), r.body);
+    }
+    http::HttpResponse spent = login(registry, {"email", "alice@fixture.test", "code", code, "key", key});
+    check(spent.status == 403, spent.body);
+    check(has(spent.body, "five wrong codes for alice@fixture.test"), spent.body);
+    check(login(registry, {"email", "alice@fixture.test", "code", "12ab5678", "key", key}).status == 403);
+    registry.clock += 30;
+    check(askCode(registry, "alice@fixture.test").status == 200);
+    code = registryTestCode(registry);
+    registry.clock += 15 * 60;
+    http::HttpResponse late = login(registry, {"email", "alice@fixture.test", "code", code, "key", key});
+    check(late.status == 403, late.body);
+    check(has(late.body, "no code for alice@fixture.test works now"), late.body);
+    check(askCode(registry, "alice@fixture.test").status == 200);
+    http::HttpResponse shown =
+      login(registry, {"email", "alice@fixture.test", "code", registryShownCode(registryTestCode(registry)), "key", key});
+    check(shown.status == 200, shown.body);
+  }
+
+  // One code a half minute and five an hour to an address, ten an hour for a network address, sixty an hour in all;
+  // an hour later, codes go out again.
+  test LimitsOnSending
+  {
+    Registry registry = registryTestAccounts("limits", {});
+    check(askCode(registry, "a@fixture.test").status == 200);
+    http::HttpResponse soon = askCode(registry, "a@fixture.test");
+    check(soon.status == 429, soon.body);
+    check(has(soon.body, "seconds ago"), soon.body);
+    for (i32 i = 1; i < 5; ++i)
+    {
+      registry.clock += 30;
+      check(askCode(registry, "a@fixture.test").status == 200, i);
+    }
+    registry.clock += 30;
+    http::HttpResponse five = askCode(registry, "a@fixture.test");
+    check(five.status == 429, five.body);
+    check(has(five.body, "five codes in the last hour"), five.body);
+    for (i32 i = 0; i < 5; ++i)
+      check(askCode(registry, std::toString("b", i, "@fixture.test")).status == 200, i);
+    http::HttpResponse requester = askCode(registry, "c@fixture.test");
+    check(requester.status == 429, requester.body);
+    check(has(requester.body, "your network address"), requester.body);
+    for (i32 i = 0; i < 50; ++i)
+      check(askCode(registry, std::toString("d", i, "@fixture.test"), std::toString("198.51.100.", i / 10)).status == 200, i);
+    http::HttpResponse all = askCode(registry, "e@fixture.test", "203.0.113.1");
+    check(all.status == 503, all.body);
+    check(registry.outbox.size() == 60, registry.outbox.size());
+    registry.clock += 3600;
+    check(askCode(registry, "a@fixture.test").status == 200);
+    check(askCode(registry, "c@fixture.test").status == 200);
+  }
+
+  // Refused, and none of them spends the code: another account's key, a key that is not Ed25519, a computer's name over
+  // 64 bytes; an address kpp.net does not send to; kpp login's requests as a GET.
+  test KeysAndFieldsRefused
+  {
+    Registry registry = registryTestAccounts("keys-refused", {"alice"});
+    std::Vector<std::String> bob = {"maintainer", "bob", "--email", "bob@fixture.test", "--key",
+                                    registryReadFile("fixture/keys/bob.pub")};
+    require(registryCommand(registry, bob) == 0);
+    check(askCode(registry, "alice@fixture.test").status == 200);
+    std::String code = registryTestCode(registry);
+    http::HttpResponse bobs =
+      login(registry, {"email", "alice@fixture.test", "code", code, "key", registryReadFile("fixture/keys/bob.pub")});
+    check(bobs.status == 409, bobs.body);
+    check(has(bobs.body, "is bob's"), bobs.body);
+    http::HttpResponse rsa =
+      login(registry, {"email", "alice@fixture.test", "code", code, "key", registryReadFile("fixture/keys/carol.pub")});
+    check(rsa.status == 400, rsa.body);
+    std::String key = registryReadFile("fixture/keys/alice.pub");
+    std::String computer;
+    for (i32 i = 0; i < 65; ++i)
+      computer << "x";
+    check(login(registry, {"email", "alice@fixture.test", "code", code, "key", key, "computer", computer}).status == 400);
+    check(askCode(registry, "alice").status == 400);
+    check(askCode(registry, "a b@fixture.test").status == 400);
+    http::HttpRequest get;
+    get.method = "GET";
+    get.path = "/registry.cgi/login/code";
+    check(registryTestAnswer(registry, get).status == 405);
+    http::HttpResponse fine = login(registry, {"email", "alice@fixture.test", "code", code, "key", key});
+    check(fine.status == 200, fine.body);
+  }
+
+  // A maintainer the admin added before accounts, as registry.cgi kept them then (each key its line alone, the email as
+  // typed): the key still signs, a code to the address signs in, and kpp login adds a key beside the old one, which
+  // stays as it was.
+  test KeepsMaintainersAddedBefore
+  {
+    Registry registry = registryTestAccounts("added-before", {});
+    std::String alice = SshKey::parse(registryReadFile("fixture/keys/alice.pub")).line();
+    registryWriteFile(registry.accounts + "/maintainers/alice.json",
+                      std::toString("{\n  \"name\": \"alice\",\n  \"email\": \"Alice@Fixture.test\",\n  \"admin\": true,\n",
+                                    "  \"keys\": [\n    \"", alice, "\"\n  ]\n}\n"));
+    RegistryMaintainer signer;
+    require(registry.maintainerOf(SshKey::parse(alice), signer));
+    check(signer.name == "alice" && signer.admin);
+    check(askCode(registry, "alice@fixture.test").status == 200);
+    std::String bob = registryReadFile("fixture/keys/bob.pub");
+    http::HttpResponse added =
+      login(registry, {"email", "alice@fixture.test", "code", registryTestCode(registry), "key", bob, "computer", "desk"});
+    check(added.status == 200, added.body);
+    check(has(added.body, " signs as alice\n"), added.body);
+    RegistryMaintainer m;
+    require(registry.readMaintainer("alice", m));
+    check(m.admin);
+    require(m.keys.size() == 2);
+    check(m.keys[0].key == alice && m.keys[0].computer.empty() && m.keys[0].added.empty());
+    check(m.keys[1].key == SshKey::parse(bob).line() && m.keys[1].computer == "desk");
+  }
+}
+
+// The account pages: sign in with a code, the account's keys and libraries, removing a key, signing out, going back to
+// the page of kpp.net that sent someone to sign in.
+suite AccountPages
+{
+  http::HttpRequest get(std::StringView path)
+  {
+    http::HttpRequest request;
+    request.method = "GET";
+    request.path = std::String(path);
+    request.remoteAddress = "192.0.2.1";
+    return request;
+  }
+
+  http::HttpRequest withSession(http::HttpRequest request, std::StringView token)
+  {
+    http::HttpHeader cookie;
+    cookie.name = "cookie";
+    cookie.value = std::toString("session=", token);
+    request.headers.push_back(cookie);
+    return request;
+  }
+
+  http::HttpResponse post(Registry& registry, std::StringView route, std::Vector<std::String> fields, std::StringView token = "")
+  {
+    http::HttpRequest request = registryTestPost(std::toString("/registry.cgi", route), registryTestForm(fields));
+    return registryTestAnswer(registry, token.empty() ? request : withSession(request, token));
+  }
+
+  // The session cookie's value that a response sets, "" when it sets none.
+  std::String sessionOf(const http::HttpResponse& response)
+  {
+    for (const http::HttpHeader& h : response.headers)
+      if (h.name == "Set-Cookie" && h.value.startsWith("session="))
+        return std::String(std::StringView(h.value).substr(8, h.value.find(';') - 8));
+    return std::String();
+  }
+
+  std::String sessionFile(const Registry& registry, std::StringView token)
+  {
+    return std::toString(registry.accounts, "/sessions/", sha256::sha256(token).hex(), ".json");
+  }
+
+  bool has(std::StringView text, std::StringView part) { return text.find(part) != std::StringView::npos; }
+
+  // Signed in on the site with the address's code: the session's token.
+  std::String signedIn(Registry& registry, std::StringView address)
+  {
+    require(post(registry, "/account/code", {"email", std::String(address)}).status == 200);
+    http::HttpResponse r = post(registry, "/account/verify", {"email", std::String(address), "code", registryTestCode(registry)});
+    require(r.status == 303, r.body);
+    return sessionOf(r);
+  }
+
+  // The sign-in page, a code by mail, a wrong code, then the right one: a session cookie only for registry.cgi, kept
+  // by the browser alone (the accounts keep its SHA-256), and the account's page.
+  test SignInWithACode
+  {
+    Registry registry = registryTestAccounts("pages-sign-in", {"alice"});
+    http::HttpResponse page = registryTestAnswer(registry, get("/registry.cgi/account"));
+    check(page.status == 200, page.body);
+    check(has(page.body, "<h1>Sign in</h1>"), page.body);
+    check(has(page.body, "action=\"/registry.cgi/account/code\""), page.body);
+    check(page.header("Cache-Control") && *page.header("Cache-Control") == "no-store");
+    check(page.header("Content-Security-Policy") && page.header("Content-Security-Policy")->startsWith("default-src 'none'"));
+    http::HttpResponse sent = post(registry, "/account/code", {"email", "Alice@fixture.test"});
+    check(sent.status == 200, sent.body);
+    check(has(sent.body, "<h1>Check your email</h1>"), sent.body);
+    check(has(sent.body, "<strong>alice@fixture.test</strong>"), sent.body);
+    check(registry.outbox.size() == 1);
+    std::String code = registryTestCode(registry);
+    std::String wrong = code == "00000000" ? std::String("11111111") : std::String("00000000");
+    http::HttpResponse refused = post(registry, "/account/verify", {"email", "alice@fixture.test", "code", wrong});
+    check(refused.status == 403, refused.body);
+    check(has(refused.body, "(4 tries left)"), refused.body);
+    http::HttpResponse in = post(registry, "/account/verify", {"email", "alice@fixture.test", "code", code});
+    check(in.status == 303, in.body);
+    check(in.header("Location") && *in.header("Location") == "/registry.cgi/account");
+    std::String token = sessionOf(in);
+    check(token.size() == 64, token);
+    check(registryHexDigits(token));
+    const std::String* cookie = in.header("Set-Cookie");
+    require(cookie != nullptr);
+    check(has(*cookie, "; Max-Age=2592000; Path=/; HttpOnly; Secure; SameSite=Lax"), *cookie);
+    check(registryIsFile(sessionFile(registry, token)));
+    check(!registryIsFile(std::toString(registry.accounts, "/sessions/", token, ".json")));
+    http::HttpResponse account = registryTestAnswer(registry, withSession(get("/registry.cgi/account"), token));
+    check(account.status == 200, account.body);
+    check(has(account.body, "<h1>alice</h1>"), account.body);
+    check(has(account.body, "Signed in with alice@fixture.test"), account.body);
+    check(has(account.body, "No keys yet"), account.body);
+    check(has(account.body, "None yet"), account.body);
+  }
+
+  // An address no account has: the page asks for a name, carrying the code; a name that is no account's or taken is
+  // refused there, with what was typed shown as text; a free one makes the account and signs in.
+  test NewAccountOnTheSite
+  {
+    Registry registry = registryTestAccounts("pages-new-account", {"alice"});
+    check(post(registry, "/account/code", {"email", "newcomer@fixture.test"}).status == 200);
+    std::String code = registryTestCode(registry);
+    std::Vector<std::String> fields = {"email", "newcomer@fixture.test", "code", code};
+    http::HttpResponse ask = post(registry, "/account/verify", fields);
+    check(ask.status == 200, ask.body);
+    check(has(ask.body, "<h1>A new account</h1>"), ask.body);
+    check(has(ask.body, std::toString("name=\"code\" value=\"", code, "\"")), ask.body);
+    std::Vector<std::String> marked = fields;
+    marked.push_back("name");
+    marked.push_back("<b>x</b>");
+    http::HttpResponse bad = post(registry, "/account/verify", marked);
+    check(bad.status == 400, bad.body);
+    check(!has(bad.body, "<b>x</b>") && has(bad.body, "&lt;b&gt;x&lt;/b&gt;"), bad.body);
+    std::Vector<std::String> taken = fields;
+    taken.push_back("name");
+    taken.push_back("alice");
+    check(post(registry, "/account/verify", taken).status == 409);
+    fields.push_back("name");
+    fields.push_back("newcomer");
+    http::HttpResponse made = post(registry, "/account/verify", fields);
+    check(made.status == 303, made.body);
+    check(sessionOf(made).size() == 64);
+    RegistryMaintainer m;
+    require(registry.readMaintainer("newcomer", m));
+    check(m.email == "newcomer@fixture.test");
+    check(m.keys.empty());
+  }
+
+  // The account page lists the keys, with a form to remove each, which carries the session's form token; a form
+  // without it is refused. Signing out ends the session and deletes the cookie.
+  test RemoveAKeyAndSignOut
+  {
+    Registry registry = registryTestAccounts("pages-keys", {"alice"});
+    std::String key = registryReadFile("fixture/keys/alice.pub");
+    std::Vector<std::String> add = {"maintainer", "alice", "--key", key};
+    require(registryCommand(registry, add) == 0);
+    std::String token = signedIn(registry, "alice@fixture.test");
+    std::String form = json::parseJson(registryReadFile(sessionFile(registry, token)))["form"].asString();
+    check(form.size() == 64, form);
+    http::HttpResponse page = registryTestAnswer(registry, withSession(get("/registry.cgi/account"), token));
+    check(has(page.body, "(added by the admin)"), page.body);
+    std::String fingerprint = SshKey::parse(key).fingerprint();
+    check(has(page.body, fingerprint), page.body);
+    check(has(page.body, std::toString("name=\"form\" value=\"", form, "\"")), page.body);
+    http::HttpResponse forged = post(registry, "/account/remove-key", {"form", "x", "key", fingerprint}, token);
+    check(forged.status == 403, forged.body);
+    RegistryMaintainer m;
+    require(registry.readMaintainer("alice", m));
+    check(m.keys.size() == 1);
+    http::HttpResponse removed = post(registry, "/account/remove-key", {"form", form, "key", fingerprint}, token);
+    check(removed.status == 303, removed.body);
+    require(registry.readMaintainer("alice", m));
+    check(m.keys.empty());
+    http::HttpResponse out = post(registry, "/account/sign-out", {"form", form}, token);
+    check(out.status == 303, out.body);
+    const std::String* cookie = out.header("Set-Cookie");
+    check(cookie && cookie->startsWith("session=; Max-Age=0; Path=/;"), cookie ? *cookie : std::String());
+    check(!registryIsFile(sessionFile(registry, token)));
+    http::HttpResponse after = registryTestAnswer(registry, withSession(get("/registry.cgi/account"), token));
+    check(has(after.body, "<h1>Sign in</h1>"), after.body);
+  }
+
+  // A page of kpp.net (the forum's) sends someone to sign in with return: the forms carry it and signing in goes back
+  // there, as does the account page for someone signed in. A return that is not a path of kpp.net is dropped.
+  test GoesBackToThePageThatSentThem
+  {
+    Registry registry = registryTestAccounts("pages-return", {"alice"});
+    http::HttpRequest start = get("/registry.cgi/account");
+    start.parameters = url::parseUrlQuery("return=%2Fforum%2Ftopic%2F12%3Fpage%3D2");
+    http::HttpResponse page = registryTestAnswer(registry, start);
+    check(has(page.body, "name=\"return\" value=\"/forum/topic/12?page=2\""), page.body);
+    std::Vector<std::String> fields = {"email", "alice@fixture.test", "return", "/forum/topic/12?page=2"};
+    http::HttpResponse sent = post(registry, "/account/code", fields);
+    check(has(sent.body, "name=\"return\" value=\"/forum/topic/12?page=2\""), sent.body);
+    check(has(sent.body, "href=\"/registry.cgi/account?return=%2Fforum%2Ftopic%2F12%3Fpage%3D2\""), sent.body);
+    fields.push_back("code");
+    fields.push_back(registryTestCode(registry));
+    http::HttpResponse in = post(registry, "/account/verify", fields);
+    check(in.status == 303, in.body);
+    check(in.header("Location") && *in.header("Location") == "/forum/topic/12?page=2");
+    std::String token = sessionOf(in);
+    http::HttpResponse already = registryTestAnswer(registry, withSession(start, token));
+    check(already.status == 303);
+    check(already.header("Location") && *already.header("Location") == "/forum/topic/12?page=2");
+    for (std::StringView away : {"//elsewhere.test/x", "/\\elsewhere.test", "https://elsewhere.test/", "forum", "/forum\tx"})
+    {
+      check(registryLocalPath(away).empty(), away);
+      http::HttpRequest sending = get("/registry.cgi/account");
+      sending.parameters.push_back(url::UrlQueryParameter{"return", std::String(away)});
+      http::HttpResponse signedInPage = registryTestAnswer(registry, withSession(sending, token));
+      check(signedInPage.status == 200 && has(signedInPage.body, "<h1>alice</h1>"), away);
+    }
+    check(registryLocalPath("/") == "/");
+  }
+
+  // A form from another site's page is refused before anything is sent; a session ends after 30 days; a cookie that
+  // is no token is no session; a GET of a form's address goes to the account page.
+  test RefusesOtherSitesAndEndedSessions
+  {
+    Registry registry = registryTestAccounts("pages-refusals", {"alice"});
+    http::HttpRequest foreign = registryTestPost("/registry.cgi/account/code", registryTestForm({"email", "alice@fixture.test"}));
+    http::HttpHeader origin;
+    origin.name = "origin";
+    origin.value = "https://elsewhere.test";
+    foreign.headers.push_back(origin);
+    http::HttpResponse refused = registryTestAnswer(registry, foreign);
+    check(refused.status == 403, refused.body);
+    check(registry.outbox.empty());
+    foreign.headers.back().value = "https://registry.test";
+    check(registryTestAnswer(registry, foreign).status == 200);
+    registry.clock += 30;
+    std::String token = signedIn(registry, "alice@fixture.test");
+    check(has(registryTestAnswer(registry, withSession(get("/registry.cgi/account"), token)).body, "<h1>alice</h1>"));
+    registry.clock += 30 * 86400;
+    check(has(registryTestAnswer(registry, withSession(get("/registry.cgi/account"), token)).body, "<h1>Sign in</h1>"));
+    check(has(registryTestAnswer(registry, withSession(get("/registry.cgi/account"), "../../maintainers/alice")).body,
+              "<h1>Sign in</h1>"));
+    http::HttpResponse moved = registryTestAnswer(registry, get("/registry.cgi/account/verify"));
+    check(moved.status == 303);
+    check(moved.header("Location") && *moved.header("Location") == "/registry.cgi/account");
+  }
+}
