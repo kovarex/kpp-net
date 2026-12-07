@@ -1,8 +1,13 @@
 # kpp-net: kpp.net on NearlyFreeSpeech.NET
 
-kpp.net is the site and library registry of [kpp](https://github.com/kovarex/kpp). This repository holds what
-runs it: kppsite, the site generator in kpp ([site/](site/README.md)), the runbook for the hosting
-([RUNBOOK.md](RUNBOOK.md)), the hook that mirrors kpp.net's repositories to GitHub and the daily backup pull.
+kpp.net is [kpp](https://github.com/kovarex/kpp)'s web page and its library registry: a regular site (what kpp
+is, its documents, a page for each library) and the endpoint of the libraries' API, which `kpp publish` sends
+signed releases to and `kpp update` reads (kovarex, 2026-12-07: "not only the endpoint for the libraries
+updating API but also a regular web page"). This repository holds what runs it: kppsite, the site generator in
+kpp ([site/](site/README.md)), the runbook for the hosting ([RUNBOOK.md](RUNBOOK.md)), the hook that mirrors
+kpp.net's repositories to GitHub and the daily backup pull; the API (`registry.cgi`, later a kpp HTTP daemon
+serving the site too) comes here when it is built.
+
 It was kpp's `kppnet/` directory until 2026-12-07 and moved here with its history: `git log` shows the commits
 that changed these files there, whose messages name them as `kppnet/...` and say what else they changed in kpp.
 
