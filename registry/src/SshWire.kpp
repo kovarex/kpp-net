@@ -1,0 +1,45 @@
+// SSH's encoding of keys and signatures (RFC 4251 5): a uint32 is 4 bytes, most significant first; a string is its
+// length as a uint32, then its bytes.
+struct SshWire
+{
+  u32 readU32()
+  {
+    if (this.data.size() - this.at < 4)
+      throw RegistryError(400, std::toString(this.what, " ends early"));
+    u32 value = 0;
+    for (i32 i = 0; i < 4; ++i)
+      value = (value << 8) | u32(u8(this.data[this.at + i]));
+    this.at += 4;
+    return value;
+  }
+
+  std::StringView readString()
+  {
+    u32 length = this.readU32();
+    if (u64(length) > this.data.size() - this.at)
+      throw RegistryError(400, std::toString(this.what, " ends early"));
+    std::StringView text = this.data.substr(this.at, length);
+    this.at += length;
+    return text;
+  }
+
+  bool done() const { return this.at == this.data.size(); }
+
+  std::StringView data;
+  u64 at = 0;
+  std::String what; // what is read, for the error: "the signature"
+};
+
+// A uint32 as SSH's encoding writes it.
+void sshWriteU32(std::String& out, u32 value)
+{
+  for (i32 i = 3; i >= 0; --i)
+    out << char(u8(value >> (8 * i)));
+}
+
+// A string as SSH's encoding writes it: its length, then its bytes.
+void sshWriteString(std::String& out, std::StringView text)
+{
+  sshWriteU32(out, u32(text.size()));
+  out << text;
+}

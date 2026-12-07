@@ -1,0 +1,8 @@
+// A request the registry refuses, with the HTTP status it answers and the reason, which kpp shows the maintainer.
+class RegistryError : public std::RuntimeError
+{
+public:
+  RegistryError(i32 status, const std::String& message) : RuntimeError(message), status(status) {}
+
+  i32 status = 400;
+};

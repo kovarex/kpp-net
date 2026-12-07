@@ -1,0 +1,6 @@
+// One file of a release: its path ('/' between its parts, UTF-8) and its bytes.
+struct RegistryFile
+{
+  std::String path;
+  std::String content;
+};

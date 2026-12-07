@@ -1,0 +1,1023 @@
+// registry.cgi's tests (`kpp --test` here, which they read fixture/ from: README.md, "Tests"). fixture/make.sh made
+// fixture/: keys whose private halves it deleted, greet's three releases as kpp publish --store wrote them, and
+// signatures by ssh-keygen -Y sign; fixture/vectors.py printed the numbers of the suite Crypto.
+
+// SHA-512 against hashlib's digests, Ed25519 against RFC 8032's vectors and the cryptography package's signatures.
+suite Crypto
+{
+  struct Signed
+  {
+    const char* key;
+    i32 length; // of pattern(length, its index), the message
+    const char* signature;
+  };
+
+  // Byte i of pattern(n, salt) is i * 7 + salt (vectors.py's).
+  std::String pattern(i64 n, i64 salt)
+  {
+    std::String out;
+    for (i64 i = 0; i < n; ++i)
+      out << char(u8((i * 7 + salt) & 0xff));
+    return out;
+  }
+
+  std::String bytesOf(std::StringView hex)
+  {
+    std::String out;
+    for (u64 i = 0; i + 1 < hex.size(); i += 2)
+      out << char(u8(hexValue(hex[i]) * 16 + hexValue(hex[i + 1])));
+    return out;
+  }
+
+  i32 hexValue(char c) { return c <= '9' ? c - '0' : c - 'a' + 10; }
+
+  // The signature with one bit flipped.
+  std::String flipped(std::StringView bytes, u64 at, i32 bit)
+  {
+    std::String out(bytes);
+    out[at] = char(u8(out[at]) ^ u8(1 << bit));
+    return out;
+  }
+
+  test Sha512OfKnownTexts
+  {
+    check(registryHex(sha512("")) == "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce"
+                                     "47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e");
+    check(registryHex(sha512("abc")) == "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a"
+                                        "2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f");
+    check(registryHex(sha512("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrs"
+                             "mnopqrstnopqrstu")) ==
+          "8e959b75dae313da8cf4f72814fc143f8f7779c6eb9f7fa17299aeadb6889018"
+          "501d289e4900f7e4331b99dec4b5433ac7d329eeb6dd26545e96e55b874be909");
+    check(registryHex(sha512(std::String(1000000, 'a'))) ==
+          "e718483d0ce769644e2e42c7bc15b4638e1f98b13b2044285632a803afa973eb"
+          "de0ff244877ea60a4cb0432ce577c31beb009c5c2c49aa2e4eadb217ad8cc09b");
+  }
+
+  // Every length from 0 to 299 (padding into a second block at 112, the block at 128), each digest checked by one
+  // SHA-256 of them all.
+  test Sha512OfEveryLengthTo299
+  {
+    std::String digests;
+    for (i64 n = 0; n < 300; ++n)
+      digests << sha512(pattern(n, n));
+    check(sha256::sha256(digests).hex() == "4a3723d8f417a92e3fec08529277d780bf3e2ebff6eb260514da2c6ded5ac4fc");
+  }
+
+  test Sha512InPieces
+  {
+    std::String text = pattern(1000, 3);
+    for (u64 piece : {1, 63, 64, 111, 112, 127, 128, 129, 500})
+    {
+      Sha512 h;
+      for (u64 at = 0; at < text.size(); at += piece)
+        h.update(std::StringView(text).substr(at, piece));
+      check(h.finish() == sha512(text), "pieces of ", piece);
+    }
+  }
+
+  // RFC 8032 7.1's tests 1 to 3 (their messages empty, 72, af82), then signatures of keys from fixed seeds; each also
+  // with a bit of R, of S or of the message flipped, with another message, and under another key.
+  test Ed25519Vectors
+  {
+    static const char* rfc[3][3] = {
+      {"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a", "",
+       "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155"
+       "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"},
+      {"3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c", "72",
+       "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da"
+       "085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"},
+      {"fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025", "af82",
+       "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac"
+       "18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a"}};
+    static const Signed generated[] = {
+      {"1b7dc2c61c9735f9c5a80bb4d94a7fe82c5c080a05912e0fe120750e03ca74ee", 0,
+       "a3a39e15cd21d948e71c6aea67fc0c33efc987e69bfda6fdbcaf59a5570d6cc4"
+       "1e4d3a42216beee53bd962a16ad62ffbe2e865a484afd3ff50c6f1147afe7d0d"},
+      {"c5ce41194ad5a1a1b985dca8ea76f47b323060b35d7d00c3093cee1d1865f2e9", 37,
+       "495451ce371baa238fd6a5039711315006892f556efeb8361adaccedcc8414aa"
+       "24edcec75ac21e6997d9b46d16ff6b2c62258fb20c6b74ae0201e850f6169209"},
+      {"4839e2c33dfaf3db175bf6fc52b74f68487e67a7c8e5b13a9e3082108e2839c5", 74,
+       "425bbd3740fe88d9f7b6d3da8805dcd22182a9c6198e8c4027f3f8f81d8117ac"
+       "e1bb5439b233017fd6573650a28315c4c19efc5d4833b3cca3aa281ffe516b06"},
+      {"398795d0515c7ea62031b67f9cbfd930d8c364c23d4fdb0b691bbe6d861653a7", 111,
+       "25b451846349d31230a50c27717b14db03db727a6e95803733e797cb10c29474"
+       "05acd3baba6e29fe98d30b5f8c6dd0843a3688b8bb8e887ab55bbfc1cce5f004"},
+      {"9c1a6e7a7350e2c429e48332220339e0cead2bf316c5df64fa3e70b4f11b8d62", 148,
+       "41ce28cef408708e8e1eb506a74631481ef9eaa20bbe15e314ea491df7d1325c"
+       "5234a1fe74ea1a0cf1191fc54af935f5dfdf56e384f20ddac2af9f52fb7aed0a"},
+      {"dc888586dc268a03138aa648846265a4b70a186aa770ab633fb01dc3d7b1940b", 185,
+       "0307ea91b73a0efe30a1e6fc0f5970a442145db75f6d8d59233e2a2e95d5d8cb"
+       "2796409f3013a6d280de28dd6d6f85f9772be8a30e44bfb743f5139bf887900f"},
+      {"04915c15663d2e3c320faeb86f94fd105f357bb03796405596a67e5021f60744", 222,
+       "d2411280b93db93e2fe130d3f15b7bb8f2666403d4055f7951e18ed82d4778ed"
+       "9f0dc41c0122099ba7b08bdd9af82b09314952577251f9b1a7f5689deb59d607"},
+      {"7bca2755edada83ce841322fb5ac11b0939b5876ace8f71e666775cea2b66a42", 259,
+       "5c8d4d34814b25a0b8d4820ecbcd6cadca3afde2bb5bca7ea48bd8266a70729e"
+       "851a2d1491cecb289ea604fba7afcb76730ab0b9dcc94bb384c8ff7a21edcb08"},
+      {"b8db1faa9725b1295253769e7e9339534d1236d0e2d1e9062d104c3bb11ca65f", 36,
+       "ec20e00df6578646e319f18897e37308fbccac0e486ffbded0f09f0ea7588446"
+       "bfb9a8730673d18b4c9c00ee222c0d697b25832a57b65782dc0ad66be6b72606"},
+      {"2adb35a225f3a137fb5a5c428663a7e8f19ca9001688f1af192170db0cfafb0a", 73,
+       "3773e40cb88bea75025827fac222dc69862d3861c10d92df5878b81d8807c59b"
+       "1c48326af9a0e59dba284fb0ddd5da83eb258b1d6961f7fc4e9bb843b633fa0b"},
+      {"148e94d7c573116d919577c936d6127dbd1b5881fe24079bd7a59f0544b29dc1", 110,
+       "33601ff7f02b6f47c582e65199b58fed96109175098af32dbf5f27b3416c0be1"
+       "9fa768cedaebe1c702beb04e613d4d60a7658d67b915ddeaecc8c43ebcd96b00"},
+      {"96f9eb1d8086e630d2b0c2f0e69c697435b14482e3d66a9dc5d4f08c803acae7", 147,
+       "260e9abc7228e81cc71785b81008622abb6cc5793ece04f07d13a32d40938423"
+       "d11ac17b2e95e6435a1fd05834c6dbdfc627369c1f58172500c32279960ea303"},
+      {"79e23579487973e79ac86506d14ecba26d6d92e9d4b946f5fb0d41523f097f9c", 184,
+       "2563f727df98584b0eeb4211e69e7a9a98f090a5f7227a16a2b3834db1c0e1b7"
+       "e870d2cd6a955bfdc4ca7be60c4d05e223be2f46f2dd0d6e315e2c9137691608"},
+      {"519eb0b289802ef6332e173be42dc42b777008314efeba1c0a098c9db68126e1", 221,
+       "629edfac8049c6d10ae9c5eea58b6600a5e2f16a900c2c96026719030f7007fb"
+       "b988cdef24bdf40620f716fa726cd0fc628e97af3557e18dbec0c8b6190b2908"},
+      {"ebb102dbb167a3371d7696a6a92ad616a92f0fe2c62b604bcb323172a202fa6b", 258,
+       "e0b413542cacd71fd455c0b83c41446887f18088a0cc6cda7d6c916b7a2a1f6e"
+       "7eb87975b47462ab47bfec4945edeb12e72bb1b173228534382cf1e67544dd07"},
+      {"d8e4303d66ae90a4da5f669c99435ebfaa9cf2c0c3b2059c440c8e7b1c12fd2d", 35,
+       "3bf21bfe86ecc56d81338f7b0338f683996c9f2b6b0507d57856e6d68a4cdb3a"
+       "03febfc6b33a29c606b7291044d09d4e4a012415d405a1704c2effb45775940a"},
+      {"87926c449b0e408e9abafe6f9adae335d743cb9fb359367eb563b9cfe578b08e", 72,
+       "860861b09a5984c8b7897f64595bcceecb9b8bd436c3c8cebfab0fd0a5c7e8b7"
+       "a137c86f407c12d9cfd1f97b977c1a7d72752dfe7983ff17bcef41ae8c8b500e"},
+      {"f8dd7a200035145745d903c0b38f4e5fba2048fbcfbf666f6f164b1634bfb8db", 109,
+       "ed1778ddca98077451a969758c2be0ccd414c644710c4bfcd5eb3fc0c9fd483e"
+       "1002a424ca3a76389c9b128cc3e1d6172937885758a48c823408d2d582fa200b"},
+      {"90fa3f205b084325437d6a0f4a112938f15b6e7991aec7672bfaeacdd2a0b304", 146,
+       "48b9604203d54ce04f39dddc8c7fbb5a98757e3d316d683555d6ac5ae3bb92db"
+       "565c44fedc78a936e0ed2741eee8e69ee5a8ef8160ad6a3e358c41e1ea6d4a08"},
+      {"afee5df452a170de99785caa0dc38021f7c4633de88538ec68e4612bfe42129c", 183,
+       "9c7c78abb28da4dd98025246802e42b4602b70d6cd5c8e2cb662b85071f6af53"
+       "a44b6595933e2e658ec14e22c886d168aa6dd7317ac0b28f3beb10f77bc01d01"},
+      {"6f4ea5011d90053f61fabbfceb368e0e86c390b76be5de91db110aa90fd104e8", 220,
+       "3f9b03b1acddaf1799614e360819130d5057998ae603335c18bf771bae64cc49"
+       "1d7cd4b13f05a99042ca896f35d937ba7606afe9c765b6762ef0c4c49bf5000c"},
+      {"6333844416f27a13ff954d9b0179ea18b833273f97c48c476c54599307a2e65c", 257,
+       "336aeb3ab3fe509773b42ad1d73ae68003ea05235c4cb6517d30590d1a9bddde"
+       "09632ba9543f10bcee23db4241d6d7e0d749fb52b3519af32c96426d6af0a30b"},
+      {"f69310f68d97ce4964dc0a9301f4bd7974896ca14582a178868c42a9f681c9fb", 34,
+       "fc5abdad1b8c0e17a5947de2134f276ad270ab13bfd04c617976fbbd0aea8b5d"
+       "f51da2ead33852e12170c93f0cb6da0d7eb0ec2b6a8c304fc81e0c096e4ad803"},
+      {"cf9b61e42c92d97c7c2b54b0a4d801a9f754f4478e2381a2fcbeb4f4e4634489", 71,
+       "5035e82480c4b12718d1e6e888c9ecb820b6051bd7b19cc055aafaa999c300c1"
+       "72546e7360e79ff6a9b8a809a2ba6021b72d3b5dbe868b98a4077a81fd21f409"}};
+    std::Vector<std::String> keys;
+    std::Vector<std::String> messages;
+    std::Vector<std::String> signatures;
+    for (i32 i = 0; i < 3; ++i)
+    {
+      keys.push_back(bytesOf(rfc[i][0]));
+      messages.push_back(bytesOf(rfc[i][1]));
+      signatures.push_back(bytesOf(rfc[i][2]));
+    }
+    for (i32 i = 0; i < 24; ++i)
+    {
+      keys.push_back(bytesOf(generated[i].key));
+      messages.push_back(pattern(generated[i].length, i));
+      signatures.push_back(bytesOf(generated[i].signature));
+    }
+    for (i32 i = 0; i < keys.size(); ++i)
+    {
+      std::StringView key = keys[i];
+      std::StringView message = messages[i];
+      std::StringView signature = signatures[i];
+      check(ed25519Verify(key, message, signature), "vector ", i);
+      check(!ed25519Verify(key, message, flipped(signature, 0, 0)), "vector ", i, ", R changed");
+      check(!ed25519Verify(key, message, flipped(signature, 40, 3)), "vector ", i, ", S changed");
+      check(!ed25519Verify(key, message, flipped(signature, 63, 4)), "vector ", i, ", S's top changed");
+      check(!ed25519Verify(key, std::String(message) + "x", signature), "vector ", i, ", another message");
+      if (!message.empty())
+        check(!ed25519Verify(key, flipped(message, message.size() - 1, 7), signature), "vector ", i, ", the message changed");
+      check(!ed25519Verify(keys[(i + 1) % keys.size()], message, signature), "vector ", i, ", another key");
+      check(!ed25519Verify(flipped(key, 5, 1), message, signature), "vector ", i, ", the key changed");
+    }
+  }
+
+  // A signature whose S is RFC 8032's plus the group order L verifies the same equation, and is refused (S < L, as
+  // RFC 8032 5.1.7 and OpenSSH have it); a key whose y is written as y + p is refused too; so are wrong lengths.
+  test Ed25519RefusesWhatIsNotCanonical
+  {
+    std::String key = bytesOf("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+    std::String malleable =
+      bytesOf("e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901554c8c7872aa064e049dbb3013fbf29380"
+              "d25bf5f0595bbe24655141438e7a101b");
+    check(!ed25519Verify(key, "", malleable));
+    std::String identity = bytesOf("eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f");
+    std::String signature = bytesOf("0100000000000000000000000000000000000000000000000000000000000000"
+                                         "0000000000000000000000000000000000000000000000000000000000000000");
+    check(!ed25519Verify(identity, "", signature));
+    check(!ed25519Verify(key.substr(0, 31), "", malleable.substr(0, 64)));
+    check(!ed25519Verify(key, "", malleable.substr(0, 63)));
+  }
+}
+
+// OpenSSH's keys and signatures: the fixture's, made by ssh-keygen.
+suite SshSignatures
+{
+  SshKey keyOf(std::StringView who) { return SshKey::parse(registryReadFile(std::toString("fixture/keys/", who, ".pub"))); }
+
+  SshSignature signatureOf(std::StringView file)
+  {
+    return SshSignature::parse(registryReadFile(std::toString("fixture/signatures/", file)));
+  }
+
+  // The status of the RegistryError that parsing the signature file throws; 0 when it throws none.
+  i32 refusal(std::StringView armored)
+  {
+    try
+    {
+      SshSignature::parse(armored);
+    }
+    catch (const RegistryError& e)
+    {
+      return e.status;
+    }
+    return 0;
+  }
+
+  test KeysAndFingerprints
+  {
+    SshKey alice = keyOf("alice");
+    check(alice.type == "ssh-ed25519");
+    check(alice.key.size() == 32);
+    // kpp publish wrote ssh-keygen -l's fingerprint of the key as each release's publisher.
+    json::JsonValue index = json::parseJson(registryReadFile("fixture/store/index/greet.json"));
+    check(alice.fingerprint() == index["releases"][0]["publisher"].asString());
+    check(alice.fingerprint() != keyOf("bob").fingerprint());
+    // The line kept has no comment, and reads back as the same key.
+    check(alice.line().find("alice@fixture") == std::String::npos);
+    check(SshKey::parse(alice.line()).blob == alice.blob);
+    i32 status = 0;
+    try
+    {
+      keyOf("carol");
+    }
+    catch (const RegistryError& e)
+    {
+      status = e.status;
+      check(std::StringView(e.what()).find("ssh-rsa") != std::StringView::npos, e.what());
+    }
+    check(status == 400);
+    for (std::StringView line : {"", "ssh-ed25519", "ssh-ed25519 !!!", "ssh-rsa AAAAC3NzaC1lZDI1NTE5AAAAIGq0"})
+    {
+      i32 refused = 0;
+      try
+      {
+        SshKey::parse(line);
+      }
+      catch (const RegistryError& e)
+      {
+        refused = e.status;
+      }
+      check(refused == 400, line);
+    }
+  }
+
+  test SignaturesOverHello
+  {
+    std::String hello = registryReadFile("fixture/signatures/hello.txt");
+    SshKey alice = keyOf("alice");
+    SshSignature s = signatureOf("hello.alice.sig");
+    check(s.key.blob == alice.blob);
+    check(s.space == "kpp-release");
+    check(s.hashAlgorithm == "sha512");
+    check(s.verify("kpp-release", hello));
+    check(!s.verify("kpp-release", hello + "!"));
+    check(!s.verify("file", hello));
+    SshSignature sha256 = signatureOf("hello.alice-sha256.sig");
+    check(sha256.hashAlgorithm == "sha256");
+    check(sha256.verify("kpp-release", hello));
+    check(!sha256.verify("kpp-release", "hello"));
+    SshSignature other = signatureOf("hello.alice-file.sig");
+    check(other.space == "file");
+    check(!other.verify("kpp-release", hello));
+    check(other.verify("file", hello));
+    SshSignature bob = signatureOf("hello.bob.sig");
+    check(bob.key.blob == keyOf("bob").blob);
+    check(bob.verify("kpp-release", hello));
+    check(refusal(registryReadFile("fixture/signatures/hello.carol.sig")) == 400);
+  }
+
+  test DamagedSignatures
+  {
+    std::String good = registryReadFile("fixture/signatures/hello.alice.sig");
+    check(refusal(good) == 0);
+    check(refusal("") == 400);
+    check(refusal("-----BEGIN SSH SIGNATURE-----\nAAAA\n-----END SSH SIGNATURE-----\n") == 400);
+    check(refusal("-----BEGIN SSH SIGNATURE-----\n!!!!\n-----END SSH SIGNATURE-----\n") == 400);
+    // The armor's body cut short: its base64 still decodes, to too few bytes.
+    std::String cut = good.substr(0, 80) + "\n-----END SSH SIGNATURE-----\n";
+    check(refusal(cut) == 400);
+  }
+
+  // Each release in the store is signed over the text RegistryRelease signs: kpp publish's and the service's agree.
+  test TheStoreSignaturesVerify
+  {
+    json::JsonValue index = json::parseJson(registryReadFile("fixture/store/index/greet.json"));
+    SshKey alice = keyOf("alice");
+    for (i32 i = 0; i < index["releases"].size(); ++i)
+    {
+      const json::JsonValue& entry = index["releases"][i];
+      RegistryRelease release = RegistryRelease::read(json::parseJson(registryReleaseOf("greet", entry)));
+      SshSignature s = signatureOf(std::toString("../store/", entry["signature"].asString()));
+      check(s.key.blob == alice.blob);
+      check(s.verify("kpp-release", release.signedText()), release.shown());
+    }
+    RegistryRelease first = RegistryRelease::read(json::parseJson(registryReleaseOf("greet", index["releases"][0])));
+    check(signatureOf("greet-1.0.0-0.bob.sig").verify("kpp-release", first.signedText()));
+  }
+}
+
+// The release kpp publish sends for an entry of a store's index: the library's name, then the entry's fields but the
+// ones the registry writes itself.
+test std::String registryReleaseOf(std::StringView name, const json::JsonValue& entry)
+{
+  json::JsonValue release = json::JsonValue::object();
+  release.set("name", name);
+  for (i32 i = 0; i < entry.size(); ++i)
+  {
+    std::StringView key = entry.keys[i];
+    if (key != "archive" && key != "archive_sha256" && key != "size" && key != "published" && key != "publisher" &&
+        key != "signature" && key != "checks" && key != "yanked")
+      release.set(key, entry.items[i]);
+  }
+  return json::writeJson(release);
+}
+
+// The zip reader on archives made here, one rule broken in each, and on the fixture's.
+suite Archives
+{
+  struct Entry
+  {
+    std::String name;
+    std::String content;
+    u32 method = 0;
+    u32 flags = 0;
+    u32 attributes = u32(0100644) << 16; // a regular file's mode, as kpp publish writes it
+  };
+
+  void u16To(std::String& out, u32 value)
+  {
+    out << char(u8(value & 0xff));
+    out << char(u8((value >> 8) & 0xff));
+  }
+
+  void u32To(std::String& out, u32 value)
+  {
+    u16To(out, value & 0xffff);
+    u16To(out, value >> 16);
+  }
+
+  // The entries' zip: each stored, their local headers, then the central directory and its end.
+  std::String zipOf(const std::Vector<Entry>& entries)
+  {
+    std::String local;
+    std::String central;
+    for (const Entry& e : entries)
+    {
+      u32 offset = u32(local.size());
+      u32 crc = registryCrc32(e.content);
+      u32To(local, 0x04034b50u);
+      for (u32 field : {20u, e.flags, e.method, 0u, 0x21u})
+        u16To(local, field);
+      for (u32 field : {crc, u32(e.content.size()), u32(e.content.size())})
+        u32To(local, field);
+      u16To(local, u32(e.name.size()));
+      u16To(local, 0);
+      local << e.name << e.content;
+      u32To(central, 0x02014b50u);
+      for (u32 field : {0x0314u, 20u, e.flags, e.method, 0u, 0x21u})
+        u16To(central, field);
+      for (u32 field : {crc, u32(e.content.size()), u32(e.content.size())})
+        u32To(central, field);
+      for (u32 field : {u32(e.name.size()), 0u, 0u, 0u, 0u})
+        u16To(central, field);
+      u32To(central, e.attributes);
+      u32To(central, offset);
+      central << e.name;
+    }
+    std::String zip = local + central;
+    u32To(zip, 0x06054b50u);
+    for (u32 field : {0u, 0u, u32(entries.size()), u32(entries.size())})
+      u16To(zip, field);
+    u32To(zip, u32(central.size()));
+    u32To(zip, u32(local.size()));
+    u16To(zip, 0);
+    return zip;
+  }
+
+  Entry file(std::StringView name, std::StringView content)
+  {
+    Entry e;
+    e.name = name;
+    e.content = content;
+    return e;
+  }
+
+  // The status of the RegistryError that reading the zip throws; 0 when it throws none.
+  i32 refusal(std::StringView zip, u64 limit = 1000000)
+  {
+    try
+    {
+      registryUnzip(zip, limit);
+    }
+    catch (const RegistryError& e)
+    {
+      return e.status;
+    }
+    return 0;
+  }
+
+  test ReadsStoredFiles
+  {
+    std::Vector<Entry> entries;
+    entries.push_back(file("build.kpp", "void build(Project& project) {}\n"));
+    entries.push_back(file("src/", ""));
+    entries.push_back(file("src/A.kpp", "i32 a() { return 1; }\n"));
+    std::Vector<RegistryFile> files = registryUnzip(zipOf(entries), 1000);
+    require(files.size() == 2);
+    check(files[0].path == "build.kpp");
+    check(files[1].path == "src/A.kpp");
+    check(files[1].content == "i32 a() { return 1; }\n");
+  }
+
+  test RefusesPathsThatLeaveTheDirectory
+  {
+    for (std::StringView name : {"../x", "a/../../x", "/etc/x", "a//b", "a/./b", "a\\b", "c:x", "a/", "a\tb", "."})
+    {
+      std::Vector<Entry> entries;
+      entries.push_back(file(name, "x"));
+      check(refusal(zipOf(entries)) == 400, name);
+    }
+  }
+
+  test RefusesWhatIsNotAPlainStoredFile
+  {
+    std::Vector<Entry> entries;
+    entries.push_back(file("a.txt", "a"));
+    entries.push_back(file("A.TXT", "b"));
+    check(refusal(zipOf(entries)) == 400); // the same path on Windows and macOS
+    Entry deflated = file("a.txt", "a");
+    deflated.method = 8;
+    check(refusal(zipOf({deflated})) == 400);
+    Entry encrypted = file("a.txt", "a");
+    encrypted.flags = 1;
+    check(refusal(zipOf({encrypted})) == 400);
+    Entry link = file("a.txt", "b.txt");
+    link.attributes = u32(0120777) << 16;
+    check(refusal(zipOf({link})) == 400);
+    Entry invalid = file("a\xff.txt", "a");
+    check(refusal(zipOf({invalid})) == 400); // a name that is not UTF-8
+  }
+
+  test RefusesDamagedArchives
+  {
+    std::String zip = zipOf({file("a.txt", "hello")});
+    check(refusal(zip) == 0);
+    std::String changed = zip;
+    changed[35] = 'j'; // a byte of the content (after the 30 bytes of its local header and its name): its CRC differs
+    check(refusal(changed) == 400);
+    std::String renamed = zip;
+    renamed[34] = 'x'; // its local header names a.txx, its central directory a.txt
+    check(refusal(renamed) == 400);
+    std::String resized = zip;
+    resized[22] = char(4); // its local header's size
+    check(refusal(resized) == 400);
+    check(refusal(zip.substr(0, zip.size() - 1)) == 400);
+    check(refusal(zip.substr(10)) == 400);
+    check(refusal("") == 400);
+    check(refusal("PK") == 400);
+  }
+
+  test RefusesFilesOverTheLimit
+  {
+    std::Vector<Entry> entries;
+    entries.push_back(file("a.txt", std::String(60, 'a')));
+    entries.push_back(file("b.txt", std::String(60, 'b')));
+    check(refusal(zipOf(entries), 120) == 0);
+    check(refusal(zipOf(entries), 119) == 413);
+  }
+
+  // kpp publish's archives unpack to their manifests, whose SHA-256 is the tree hash that names them.
+  test TheStoreArchivesUnpackToTheirTrees
+  {
+    json::JsonValue index = json::parseJson(registryReadFile("fixture/store/index/greet.json"));
+    require(index["releases"].size() == 3);
+    for (i32 i = 0; i < index["releases"].size(); ++i)
+    {
+      const json::JsonValue& entry = index["releases"][i];
+      std::String base = std::toString("fixture/store/archives/", std::StringView(entry["tree"].asString()).substr(12, 2), "/",
+                                       std::StringView(entry["tree"].asString()).substr(12));
+      std::String zip = registryReadFile(base + ".zip");
+      check(sha256::sha256(zip).hex() == entry["archive_sha256"].asString());
+      std::Vector<RegistryFile> files = registryUnzip(zip, u64(64) << 20);
+      registryCheckFiles(files);
+      std::String manifest = registryManifest(files);
+      check(manifest == registryReadFile(base + ".manifest"));
+      check(registryTreeOf(manifest) == entry["tree"].asString());
+    }
+  }
+}
+
+// The rules for names, versions, licences and text.
+suite Text
+{
+  test NamesAndVersions
+  {
+    for (std::StringView good : {"zlib", "stb_image", "sdl3_mixer", "ab"})
+      check(registryName(good), good);
+    for (std::StringView bad :
+         {"", "z", "Zlib", "1zlib", "_zlib", "zlib-ng", "zlib.x", "a234567890123456789012345678901234567890123456789"})
+      check(!registryName(bad), bad);
+    check(registryReservedName("std"));
+    check(registryReservedName("kpp"));
+    check(registryReservedName("wube"));
+    check(registryReservedName("while"));
+    check(!registryReservedName("zlib"));
+    check(registryMaintainerName("kovarex"));
+    check(registryMaintainerName("a-b_c9"));
+    check(!registryMaintainerName("-ab"));
+    check(!registryMaintainerName("Kovarex"));
+    std::Vector<u64> numbers;
+    check(registryVersion("1.3.2", 3, numbers) && numbers == std::Vector<u64>{1, 3, 2});
+    check(registryVersion("1.4", 3, numbers) && numbers == std::Vector<u64>{1, 4, 0});
+    check(registryVersion("2021.5.26", 3, numbers) && numbers[0] == 2021);
+    for (std::StringView bad : {"", "1.", ".1", "01.2.3", "1.2.3.4", "1.2.3-beta.1", "1..2", "1234567890.0.0", "a.b.c"})
+      check(!registryVersion(bad, 3, numbers), bad);
+    check(registryBefore({1, 0, 0}, 0, {1, 0, 0}, 1));
+    check(registryBefore({1, 0, 9}, 7, {1, 1, 0}, 0));
+    check(!registryBefore({1, 0, 0}, 1, {1, 0, 0}, 1));
+    check(!registryBefore({2, 0, 0}, 0, {1, 9, 9}, 9));
+  }
+
+  test LicencesAndText
+  {
+    for (std::StringView good : {"MIT", "Zlib AND Apache-2.0 WITH LLVM-exception", "(MIT OR Apache-2.0) AND BSD-3-Clause",
+                                 "GPL-2.0-or-later", "LicenseRef-wube"})
+      check(registrySpdx(good), good);
+    for (std::StringView bad : {"", "MIT OR", "AND MIT", "MIT WITH", "(MIT", "MIT)", "MIT AND (Zlib", "M I T", "MIT, Zlib"})
+      check(!registrySpdx(bad), bad);
+    check(registryHttpsUrl("https://github.com/kovarex/kpp-zlib"));
+    check(!registryHttpsUrl("http://github.com/kovarex/kpp-zlib"));
+    check(!registryHttpsUrl("https://"));
+    check(!registryHttpsUrl("https://a b"));
+    check(registryUtf8("plain, příliš, 漢字, 🙂"));
+    check(!registryUtf8("\xc3"));          // cut short
+    check(!registryUtf8("\xc0\xaf"));      // an overlong /
+    check(!registryUtf8("\xed\xa0\x80"));  // a UTF-16 surrogate
+    check(!registryUtf8("\xf4\x90\x80\x80")); // above U+10FFFF
+    check(registryLine("one line", 8));
+    check(!registryLine("one line", 7));
+    check(!registryLine("two\nlines", 100));
+    check(registryBytesBefore("B", "a"));
+    check(registryBytesBefore("a", "a/b"));
+    check(registryBytesBefore("z", "\xc3\xa9"));
+    check(!registryBytesBefore("a", "a"));
+  }
+}
+
+// A release's fields as kpp publish sends them, and its place after the library's releases.
+suite Releases
+{
+  // A release of greet 1.0.0#0 that every check takes, with the JSON's members in place of its own.
+  json::JsonValue sent(std::StringView changes)
+  {
+    json::JsonValue release =
+      json::parseJson("{\"name\": \"greet\", \"version\": \"1.0.0\", \"revision\": 0, \"tree\": \"sha256-tree:"
+                      "ee57ade29d0f7f6aeb3d5ca7e7b14854edea56aaa1780ac28e6ebc0a1bdd252f\", \"kpp\": null, \"license\": \"MIT\"}");
+    json::JsonValue changed = json::parseJson(changes);
+    for (i32 i = 0; i < changed.size(); ++i)
+      release.set(changed.keys[i], changed.items[i]);
+    return release;
+  }
+
+  // The status of the RegistryError that reading the release throws; 0 when it throws none.
+  i32 refusal(std::StringView changes)
+  {
+    try
+    {
+      RegistryRelease::read(sent(changes));
+    }
+    catch (const RegistryError& e)
+    {
+      return e.status;
+    }
+    return 0;
+  }
+
+  test FieldsOfTheirForm
+  {
+    check(refusal("{}") == 0);
+    check(refusal("{\"targets\": [\"windows\", \"freebsd\"], \"unscoped\": true, \"summary\": \"zlib's compression\"}") == 0);
+    check(refusal("{\"dependencies\": [{\"name\": \"zlib\", \"min\": \"1.3\"}, {\"name\": \"png\"}]}") == 0);
+    check(refusal("{\"options\": [{\"name\": \"loud\", \"type\": \"bool\", \"default\": false, \"description\": \"Louder\"}, "
+                  "{\"name\": \"depth\", \"type\": \"int\", \"required\": true, \"description\": \"How deep\"}, "
+                  "{\"name\": \"mode\", \"type\": \"string\", \"default\": \"a\", \"values\": [\"a\", \"b\"], "
+                  "\"description\": \"Which\"}]}") == 0);
+    check(refusal("{\"upstream\": {\"name\": \"zlib\", \"version\": \"1.3.2\", \"url\": \"https://zlib.net/zlib-1.3.2.tar.gz\", "
+                  "\"sha256\": \"00aefe1300aefe1300aefe1300aefe1300aefe1300aefe1300aefe1300aefe13\"}, "
+                  "\"converter\": \"0.2.2125\"}") == 0);
+    check(refusal("{\"homepage\": \"https://zlib.net\", \"repository\": \"https://github.com/kovarex/kpp-zlib\", "
+                  "\"authors\": [\"Jean-loup Gailly\"]}") == 0);
+    check(refusal("{\"breaking\": true, \"kpp\": \"0.2.2205\"}") == 0);
+    check(refusal("{\"kpp\": \"0.2\"}") == 0);
+  }
+
+  test FieldsRefused
+  {
+    for (std::StringView changes :
+         {"{\"commit\": \"8d0c\"}", "{\"name\": \"Greet\"}", "{\"name\": 7}", "{\"version\": \"1.0\"}",
+          "{\"version\": \"1.0.0-beta.1\"}", "{\"revision\": -1}", "{\"revision\": \"1\"}", "{\"revision\": 1.5}",
+          "{\"tree\": \"sha256-tree:EE57\"}", "{\"license\": \"MIT OR\"}", "{\"license\": null}", "{\"kpp\": \"0.2.x\"}",
+          "{\"targets\": []}", "{\"targets\": [\"amiga\"]}", "{\"unscoped\": 1}",
+          "{\"dependencies\": [{\"name\": \"zlib\", \"max\": \"2.0\"}]}", "{\"dependencies\": [{\"name\": \"Zlib\"}]}",
+          "{\"options\": [{\"name\": \"loud\", \"type\": \"bool\", \"default\": 1, \"description\": \"\"}]}",
+          "{\"options\": [{\"name\": \"loud\", \"type\": \"bool\", \"default\": true, \"required\": true, "
+          "\"description\": \"\"}]}",
+          "{\"options\": [{\"name\": \"loud\", \"type\": \"float\", \"default\": 1.0, \"description\": \"\"}]}",
+          "{\"options\": [{\"name\": \"lo ud\", \"type\": \"bool\", \"default\": true, \"description\": \"\"}]}",
+          "{\"homepage\": \"http://zlib.net\"}", "{\"summary\": \"two\\nlines\"}", "{\"authors\": \"me\"}",
+          "{\"upstream\": {\"name\": \"zlib\", \"version\": \"1.3.2\", \"url\": \"https://zlib.net/z.tar.gz\"}}",
+          "{\"converter\": \"latest\"}"})
+      check(refusal(changes) == 400, changes);
+    check(RegistryRelease::read(sent("{}")).signedText() ==
+          "kpp release 1\nname greet\nversion 1.0.0\nrevision 0\n"
+          "tree sha256-tree:ee57ade29d0f7f6aeb3d5ca7e7b14854edea56aaa1780ac28e6ebc0a1bdd252f\n");
+  }
+
+  // The status of checkOrder's RegistryError for the release after the index's releases; 0 when it takes it.
+  i32 orderRefusal(std::StringView releases, std::StringView changes)
+  {
+    Registry registry;
+    try
+    {
+      registry.checkOrder(RegistryRelease::read(sent(changes)), json::parseJson(releases));
+    }
+    catch (const RegistryError& e)
+    {
+      return e.status;
+    }
+    return 0;
+  }
+
+  test AfterTheLastReleaseAndKeepingItsOptions
+  {
+    std::String one = "[{\"version\": \"1.0.0\", \"revision\": 0, \"options\": [{\"name\": \"loud\", \"type\": \"bool\"}]}]";
+    check(orderRefusal("[]", "{}") == 0);
+    check(orderRefusal(one, "{}") == 409); // published already
+    check(orderRefusal(one, "{\"version\": \"0.9.0\"}") == 409);
+    check(orderRefusal(one, "{\"revision\": 1}") == 409); // without loud
+    check(orderRefusal(one, "{\"revision\": 1, \"options\": [{\"name\": \"loud\", \"type\": \"int\", \"default\": 1, "
+                            "\"description\": \"\"}]}") == 409);
+    check(orderRefusal(one, "{\"revision\": 1, \"options\": [{\"name\": \"loud\", \"type\": \"bool\", \"default\": true, "
+                            "\"description\": \"\"}, {\"name\": \"quiet\", \"type\": \"bool\", \"default\": true, "
+                            "\"description\": \"\"}]}") == 0);
+    check(orderRefusal(one, "{\"revision\": 1, \"breaking\": true}") == 0);
+    check(orderRefusal(one, "{\"version\": \"1.0.1\"}") == 0); // a new version may drop an option
+    check(orderRefusal(one, "{\"version\": \"2.0.0\", \"revision\": 3}") == 0);
+  }
+}
+
+// What registry.cgi does with requests, in a registry of its own under the system's temporary directory: the
+// fixture's releases sent as kpp publish sends them.
+suite Publishing
+{
+  // A registry set up under the temporary directory, in a directory named after the test; empty, or with the
+  // maintainers named, each with their fixture key.
+  Registry registryFor(std::StringView test, std::Vector<std::String> maintainers)
+  {
+    std::filesystem::path root =
+      std::filesystem::temp_directory_path() / std::filesystem::path(std::toString("kpp-registry-", test));
+    std::filesystem::remove_all(root);
+    Registry registry;
+    registry.store = (root / std::filesystem::path("store")).string();
+    registry.accounts = (root / std::filesystem::path("accounts")).string();
+    registry.archivesUrl = "https://registry.test/registry/archives/";
+    registry.publishUrl = "https://registry.test/registry.cgi/publish";
+    registry.init();
+    for (const std::String& m : maintainers)
+    {
+      std::Vector<std::String> args;
+      for (std::StringView a : {"maintainer", m.c_str(), "--email"})
+        args.push_back(std::String(a));
+      args.push_back(m + "@fixture");
+      args.push_back("--key");
+      args.push_back(registryReadFile(std::toString("fixture/keys/", m, ".pub")));
+      require(registryCommand(registry, args) == 0);
+    }
+    return registry;
+  }
+
+  // A multipart/form-data request to publish, its parts as curl sends them.
+  http::HttpRequest publishRequest(std::StringView release, std::StringView archive, std::StringView signature)
+  {
+    http::HttpRequest request;
+    request.method = "POST";
+    request.path = "/registry.cgi/publish";
+    http::HttpHeader type;
+    type.name = "content-type";
+    type.value = "multipart/form-data; boundary=------------------------kpptest0123456789";
+    request.headers.push_back(type);
+    std::StringView names[3] = {"release", "archive", "signature"};
+    std::StringView files[3] = {"release.json", "release.zip", "release.sig"};
+    std::StringView data[3] = {release, archive, signature};
+    for (i32 i = 0; i < 3; ++i)
+      request.body << "--------------------------kpptest0123456789\r\nContent-Disposition: form-data; name=\"" << names[i]
+                   << "\"; filename=\"" << files[i] << "\"\r\nContent-Type: application/octet-stream\r\n\r\n" << data[i]
+                   << "\r\n";
+    request.body << "--------------------------kpptest0123456789--\r\n";
+    return request;
+  }
+
+  // The fixture's release I (0 to 2) sent; its time the fixture's, so that the entry is kpp publish's.
+  http::HttpResponse send(Registry& registry, i32 i)
+  {
+    json::JsonValue entry = entryOf(i);
+    registry.now = entry["published"].asString();
+    return sendParts(registry, registryReleaseOf("greet", entry),
+                     registryReadFile("fixture/store/" + entry["archive"].asString()),
+                     registryReadFile("fixture/store/" + entry["signature"].asString()));
+  }
+
+  http::HttpResponse sendParts(Registry& registry, std::StringView release, std::StringView archive, std::StringView signature)
+  {
+    http::HttpResponse response;
+    registry.handle(publishRequest(release, archive, signature), response);
+    return response;
+  }
+
+  json::JsonValue entryOf(i32 i) { return json::parseJson(registryReadFile("fixture/store/index/greet.json"))["releases"][i]; }
+
+  std::String replaced(std::StringView text, std::StringView from, std::StringView to)
+  {
+    std::String out;
+    u64 at = 0;
+    while (true)
+    {
+      u64 found = text.find(from, at);
+      if (found == std::StringView::npos)
+        break;
+      out << text.substr(at, found - at) << to;
+      at = found + from.size();
+    }
+    out << text.substr(at);
+    return out;
+  }
+
+  // The fixture's three releases, published one after another, make kpp publish's store: the same archives,
+  // manifests and signatures, the same index and log but for the publisher, the maintainer's name instead of the
+  // key's fingerprint.
+  test MakesTheStoreKppPublishMakes
+  {
+    Registry registry = registryFor("same-store", {"alice"});
+    http::HttpResponse first = send(registry, 0);
+    check(first.status == 200, first.body);
+    check(first.body == "published greet 1.0.0#0 (sha256-tree:ee57ade29d0f7f6aeb3d5ca7e7b14854edea56aaa1780ac28e6ebc0a1bdd252f) "
+                        "by alice, who owns the name now\n",
+          first.body);
+    for (i32 i = 1; i < 3; ++i)
+    {
+      http::HttpResponse next = send(registry, i);
+      check(next.status == 200, next.body);
+    }
+    std::String fingerprint = SshKey::parse(registryReadFile("fixture/keys/alice.pub")).fingerprint();
+    check(registryReadFile(registry.store + "/index/greet.json") ==
+          replaced(registryReadFile("fixture/store/index/greet.json"), fingerprint, "alice"));
+    std::String month = std::String(std::StringView(entryOf(0)["published"].asString()).substr(0, 7));
+    check(registryReadFile(std::toString(registry.store, "/log/", month, ".jsonl")) ==
+          replaced(registryReadFile(std::toString("fixture/store/log/", month, ".jsonl")), fingerprint, "alice"));
+    for (i32 i = 0; i < 3; ++i)
+    {
+      std::String hex = std::String(std::StringView(entryOf(i)["tree"].asString()).substr(12));
+      std::String base = std::toString("/archives/", std::StringView(hex).substr(0, 2), "/", hex);
+      for (std::StringView ending : {".zip", ".manifest", ".sig"})
+        check(registryReadFile(registry.store + base + ending) == registryReadFile("fixture/store" + base + ending), base,
+              ending);
+    }
+    check(registryReadFile(registry.store + "/index/config.json") ==
+          "{\"format\": 1, \"hash\": \"sha256-tree\", \"archives\": \"https://registry.test/registry/archives/\", \"publish\": "
+          "\"https://registry.test/registry.cgi/publish\"}\n");
+    json::JsonValue names = json::parseJson(registryReadFile(registry.accounts + "/names/greet.json"));
+    check(names["owners"].size() == 1 && names["owners"][0].asString() == "alice");
+    check(!std::filesystem::exists(std::filesystem::path(registry.accounts + "/lock")));
+  }
+
+  test RefusesARepeatAndAnOlderRelease
+  {
+    Registry registry = registryFor("repeat", {"alice"});
+    check(send(registry, 1).status == 200);
+    http::HttpResponse again = send(registry, 1);
+    check(again.status == 409, again.body);
+    check(again.body.find("is published") != std::String::npos, again.body);
+    http::HttpResponse older = send(registry, 0);
+    check(older.status == 409, older.body);
+    check(older.body.find("is older") != std::String::npos, older.body);
+    json::JsonValue index = json::parseJson(registryReadFile(registry.store + "/index/greet.json"));
+    check(index["releases"].size() == 1);
+  }
+
+  // Only a maintainer publishes, and only the library's maintainers publish it.
+  test RefusesWhoMayNotPublish
+  {
+    Registry none = registryFor("no-maintainer", {"alice"});
+    json::JsonValue entry = entryOf(0);
+    std::String release = registryReleaseOf("greet", entry);
+    std::String archive = registryReadFile("fixture/store/" + entry["archive"].asString());
+    std::String bobs = registryReadFile("fixture/signatures/greet-1.0.0-0.bob.sig");
+    http::HttpResponse stranger = sendParts(none, release, archive, bobs);
+    check(stranger.status == 403, stranger.body);
+    check(stranger.body.find("is no maintainer's") != std::String::npos, stranger.body);
+
+    Registry both = registryFor("other-maintainer", {"alice", "bob"});
+    check(send(both, 0).status == 200);
+    check(sendParts(both, release, archive, bobs).status == 403); // greet is alice's
+    http::HttpResponse aliceAgain = send(both, 1);
+    check(aliceAgain.status == 200, aliceAgain.body);
+
+    // bob publishes first: greet is his, and alice may not.
+    Registry first = registryFor("first-publisher", {"alice", "bob"});
+    http::HttpResponse bob = sendParts(first, release, archive, bobs);
+    check(bob.status == 200, bob.body);
+    check(bob.body.endsWith("by bob, who owns the name now\n"), bob.body);
+    http::HttpResponse alice = send(first, 1);
+    check(alice.status == 403, alice.body);
+    check(alice.body.find("greet is maintained by bob") != std::String::npos, alice.body);
+  }
+
+  // A signature over another release's text, an archive of other files, a part missing, a key that is not Ed25519,
+  // files over the limit: each refused, nothing written.
+  test RefusesWhatDoesNotMatch
+  {
+    Registry registry = registryFor("mismatch", {"alice"});
+    json::JsonValue entry = entryOf(0);
+    std::String release = registryReleaseOf("greet", entry);
+    std::String archive = registryReadFile("fixture/store/" + entry["archive"].asString());
+    std::String signature = registryReadFile("fixture/store/" + entry["signature"].asString());
+    json::JsonValue other = entryOf(1);
+    std::String otherArchive = registryReadFile("fixture/store/" + other["archive"].asString());
+    std::String otherSignature = registryReadFile("fixture/store/" + other["signature"].asString());
+    check(sendParts(registry, release, archive, otherSignature).status == 403);
+    check(sendParts(registry, registryReleaseOf("greet", other), archive, otherSignature).status == 400); // the tree differs
+    check(sendParts(registry, release, otherArchive, signature).status == 400);
+    check(sendParts(registry, release, archive, registryReadFile("fixture/signatures/hello.carol.sig")).status == 400);
+    check(sendParts(registry, "{\"name\": \"greet\"", archive, signature).status == 400);
+    http::HttpRequest missing = publishRequest(release, archive, signature);
+    missing.body = replaced(missing.body, "name=\"signature\"", "name=\"sig\"");
+    http::HttpResponse partless;
+    registry.handle(missing, partless);
+    check(partless.status == 400, partless.body);
+    registry.limit = 1000;
+    http::HttpResponse large = sendParts(registry, release, archive, signature);
+    check(large.status == 413, large.body);
+    check(!std::filesystem::exists(std::filesystem::path(registry.store + "/index/greet.json")));
+    check(std::filesystem::is_empty(std::filesystem::path(registry.store + "/archives")));
+  }
+
+  test AnswersOtherRequests
+  {
+    Registry registry = registryFor("other-requests", {});
+    http::HttpRequest get;
+    get.method = "GET";
+    get.path = "/registry.cgi";
+    http::HttpResponse about;
+    registry.handle(get, about);
+    check(about.status == 200);
+    check(about.body.startsWith("kpp.net's registry"), about.body);
+    get.path = "/registry.cgi/publish";
+    http::HttpResponse wrongMethod;
+    registry.handle(get, wrongMethod);
+    check(wrongMethod.status == 405);
+    get.path = "/registry.cgi/yank";
+    http::HttpResponse unknown;
+    registry.handle(get, unknown);
+    check(unknown.status == 404);
+    http::HttpRequest plain;
+    plain.method = "POST";
+    plain.path = "/registry.cgi/publish";
+    plain.body = "release=1";
+    http::HttpHeader form;
+    form.name = "content-type";
+    form.value = "application/x-www-form-urlencoded";
+    plain.headers.push_back(form);
+    http::HttpResponse notMultipart;
+    registry.handle(plain, notMultipart);
+    check(notMultipart.status == 415, notMultipart.body);
+  }
+
+  // Before init, the store takes no release.
+  test RefusesAStoreNotSetUp
+  {
+    Registry registry = registryFor("not-set-up", {"alice"});
+    std::filesystem::remove(std::filesystem::path(registry.store + "/index/config.json"));
+    http::HttpResponse response = send(registry, 0);
+    check(response.status == 500, response.body);
+    check(response.body.find("registry.cgi init") != std::String::npos, response.body);
+  }
+
+  // A lock a killed request left behind is taken over once it is ten minutes old; a newer one waits.
+  test TakesOverAStaleLock
+  {
+    Registry registry = registryFor("stale-lock", {"alice"});
+    std::filesystem::path lock(registry.accounts + "/lock");
+    std::filesystem::create_directory(lock);
+    std::filesystem::last_write_time(lock, std::FileClock::now() - std::Seconds(601));
+    check(send(registry, 0).status == 200);
+    check(!std::filesystem::exists(lock));
+  }
+}
+
+// The admin's commands over SSH.
+suite AdminCommands
+{
+  Registry registryFor(std::StringView test)
+  {
+    std::filesystem::path root =
+      std::filesystem::temp_directory_path() / std::filesystem::path(std::toString("kpp-registry-", test));
+    std::filesystem::remove_all(root);
+    Registry registry;
+    registry.store = (root / std::filesystem::path("store")).string();
+    registry.accounts = (root / std::filesystem::path("accounts")).string();
+    return registry;
+  }
+
+  std::Vector<std::String> words(std::StringView line)
+  {
+    std::Vector<std::String> out;
+    u64 at = 0;
+    while (at < line.size())
+    {
+      u64 space = line.find(' ', at);
+      u64 end = space == std::StringView::npos ? line.size() : space;
+      out.push_back(std::String(line.substr(at, end - at)));
+      at = end + 1;
+    }
+    return out;
+  }
+
+  // The status of the RegistryError the command throws; else its exit code.
+  i32 run(Registry& registry, std::Vector<std::String> args)
+  {
+    try
+    {
+      return registryCommand(registry, args);
+    }
+    catch (const RegistryError& e)
+    {
+      return e.status;
+    }
+  }
+
+  test InitMakesWhatIsMissing
+  {
+    Registry registry = registryFor("init");
+    check(registry.init().find("wrote " + registry.store + "/.htaccess") != std::String::npos);
+    check(registry.init().empty());
+    check(registryReadFile(registry.store + "/.htaccess").startsWith("Options -Indexes\n"));
+    for (std::StringView directory : {"/index", "/archives", "/log"})
+      check(std::filesystem::is_directory(std::filesystem::path(registry.store + directory)), directory);
+    for (std::StringView directory : {"/maintainers", "/names"})
+      check(std::filesystem::is_directory(std::filesystem::path(registry.accounts + directory)), directory);
+    json::JsonValue config = json::parseJson(registryReadFile(registry.store + "/index/config.json"));
+    check(config["format"].asInteger() == 1);
+    check(config["publish"].asString() == "https://kpp.net/registry.cgi/publish");
+    check(config["archives"].asString() == "https://kpp.net/registry/archives/");
+  }
+
+  test MaintainersAndTheirKeys
+  {
+    Registry registry = registryFor("maintainers");
+    registry.init();
+    std::String alice = registryReadFile("fixture/keys/alice.pub");
+    std::String bob = registryReadFile("fixture/keys/bob.pub");
+    std::Vector<std::String> add = words("maintainer alice --email alice@fixture --admin --key");
+    add.push_back(alice);
+    check(run(registry, add) == 0);
+    RegistryMaintainer m;
+    require(registry.readMaintainer("alice", m));
+    check(m.email == "alice@fixture");
+    check(m.admin);
+    require(m.keys.size() == 1);
+    check(m.keys[0] == SshKey::parse(alice).line());
+    // A second key, from another computer; the first one again changes nothing.
+    std::Vector<std::String> more = words("maintainer alice --key");
+    more.push_back(bob);
+    check(run(registry, more) == 0);
+    check(run(registry, add) == 0);
+    require(registry.readMaintainer("alice", m));
+    check(m.keys.size() == 2);
+    // bob's key is alice's now, so not bob's too.
+    std::Vector<std::String> taken = words("maintainer bob --email bob@fixture --key");
+    taken.push_back(bob);
+    check(run(registry, taken) == 400);
+    check(run(registry, words("maintainer bob --email bob@fixture")) == 400); // no key
+    check(run(registry, words("maintainer Bob --email bob@fixture")) == 400);
+    std::Vector<std::String> rsa = words("maintainer carol --email carol@fixture --key");
+    rsa.push_back(registryReadFile("fixture/keys/carol.pub"));
+    check(run(registry, rsa) == 400);
+    check(run(registry, words("show alice")) == 0);
+    check(run(registry, words("show nobody")) == 1);
+    check(run(registry, words("remove alice")) == 2);
+  }
+}

@@ -3,8 +3,9 @@
 These steps are for a person at a keyboard. Steps marked **(kovarex)** need his NFS account,
 GitHub account or keys. Nothing here has been run, and no Claude thread may run these steps.
 
-Order matters: GitHub stays the place everyone pushes to until step 5. The one placeholder is
-`<host>`: the SSH host NFS's panel shows for the site, as in `ssh.<host>.nearlyfreespeech.net`.
+Order matters: GitHub stays the place everyone pushes to until step 5. Placeholders are in angle
+brackets: `<host>` is the SSH host NFS's panel shows for the site, as in
+`ssh.<host>.nearlyfreespeech.net`, and step 7 has your email and your public key.
 The design is in kpp's
 [docs/library-registry.md](https://github.com/kovarex/kpp/blob/master/docs/library-registry.md), "Hosting on kpp.net".
 
@@ -23,10 +24,14 @@ The design is in kpp's
      printf 'Content-Type: text/plain\r\n\r\n'
      uname -a
      ```
-2. **CI's key for publishing**: step 8 below. It sets the secret `KPP_NET_SSH_KEY` and the
+2. **The library registry**: step 7 below. registry.cgi built on PC-PRACOVNA and uploaded, its two
+   directories set up, you added as its admin with your key, then zlib's and minizip's first
+   releases published with that key. It needs kpp 0.2.2260 or later, which publishes over HTTPS
+   (`kpp --help` shows `kpp publish (--registry URL | --store DIR)`).
+3. **CI's key for publishing**: step 8 below. It sets the secret `KPP_NET_SSH_KEY` and the
    variables `KPP_NET_SSH` (`kpp_kovarex@ssh.<host>.nearlyfreespeech.net`) and
    `KPP_NET_KNOWN_HOSTS`. CI publishes kpp's packages and the SDL3 mirror from then on.
-3. **The first static upload**, once G's site generator produces pages. It goes to
+4. **The first static upload**, once G's site generator produces pages. It goes to
    `/home/public/` over SSH (step 7 creates `registry/` beside it).
 
 Then steps 3 to 6 (repositories, mirror, the switch of pushes, backups), when the coordinator
@@ -106,14 +111,83 @@ ruleset; the merge button is left alone by convention.
    backed up. A second copy elsewhere (Wube's NAS, cloud storage) is cheap insurance.
 3. Run it once by hand and check that it ends with "backup ... done".
 
-## 7. The registry directory (kovarex, once there is a first library)
-```sh
-mkdir -p /home/public/registry/index /home/public/registry/archives /home/public/registry/mirror /home/public/registry/kpp
-```
-Put the `.htaccess` from kpp's
-[kppnet/registry/layout.md](https://github.com/kovarex/kpp/blob/master/kppnet/registry/layout.md) into
-`/home/public/registry/`.
-Libraries (stage 1) are published by a maintainer's `kpp publish`.
+## 7. The library registry (kovarex)
+`registry.cgi` takes the releases that `kpp publish` sends and writes them into the store, which
+https://kpp.net/registry/ serves as static files ([registry/README.md](registry/README.md)). This
+step needs step 1's checks (SSH works, CGI runs), https://kpp.net served over TLS (NFS manages a
+site's TLS by itself since 2024; otherwise the site panel's "Enable Automatic TLS"), and, on
+PC-PRACOVNA, kpp 0.2.2260 or later, which publishes over HTTPS (`kpp --version` names the version;
+`kpp --help` shows `kpp publish (--registry URL | --store DIR)`).
+
+1. **Build it** on PC-PRACOVNA, in a clone of this repository (`C:\kpp-net`, as in step 6):
+   ```
+   cd C:\kpp-net\registry
+   kpp --test
+   kpp --target freebsd --release
+   ```
+   `kpp --test` runs its 29 tests. The second command makes `build\release\registry`, a static
+   FreeBSD 14.3 program of about 1.2 MB (kpp's package carries FreeBSD's sysroot).
+2. **Upload it**:
+   ```
+   scp build\release\registry kpp_kovarex@ssh.<host>.nearlyfreespeech.net:/home/public/registry.cgi
+   ```
+3. **Set it up**, over SSH (`ssh kpp_kovarex@ssh.<host>.nearlyfreespeech.net`):
+   ```sh
+   freebsd-version
+   chmod 755 /home/public/registry.cgi
+   mkdir /home/public/registry /home/protected/registry
+   chgrp web /home/public/registry /home/protected/registry
+   chmod 775 /home/public/registry /home/protected/registry
+   /home/public/registry.cgi init
+   /home/public/registry.cgi maintainer kovarex --email <your email> --key "<your public key>" --admin
+   /home/public/registry.cgi show kovarex
+   ```
+   - `freebsd-version` must say 14 or later, since registry.cgi is built for 14.3. With 13, stop
+     here and tell the coordinator.
+   - registry.cgi runs as NFS's user `web`, so the two directories belong to the group `web`, which
+     you are in, and are group-writable, as
+     [NFS's FAQ](https://faq.nearlyfreespeech.net/section/programming/writingfiles) has it for what
+     the web server writes; registry.cgi writes with umask 002, so that what it writes stays yours to
+     change. `/home/public/registry` is the store,
+     which the web serves; `/home/protected/registry` holds the accounts (the maintainers, who
+     maintains each name, the lock), which the web does not serve.
+   - `init` makes the store's `index/`, `archives/` and `log/`, its `index/config.json` (which names
+     https://kpp.net/registry.cgi/publish) and its `.htaccess` (kpp's
+     [kppnet/registry/layout.md](https://github.com/kovarex/kpp/blob/master/kppnet/registry/layout.md)),
+     and the accounts' `maintainers/` and `names/`.
+   - `<your public key>` is the whole line of `%USERPROFILE%\.ssh\id_ed25519.pub` on PC-PRACOVNA
+     (`ssh-keygen -t ed25519` makes the pair if there is none), since kpp publish signs with
+     `~/.ssh/id_ed25519` (or `--key FILE`). For another computer you publish from,
+     `/home/public/registry.cgi maintainer kovarex --key "<its public key>"` adds its key. Your email
+     stays in the accounts, which are not served. `--admin` marks kpp.net's admin, whom yanks and
+     owner changes will need; nothing checks it yet.
+4. **Check what the web serves**:
+   - https://kpp.net/registry.cgi says "kpp.net's registry: kpp publish sends ...".
+   - `curl -sI https://kpp.net/registry/index/config.json` answers 200 with
+     `Cache-Control: public, max-age=60`. A 500 means NFS's Apache refuses the `.htaccess`'s `<If>`
+     or `Header` lines: tell the coordinator.
+   - https://kpp.net/registry/archives/ answers 403 (no listing).
+5. **The first releases**, on PC-PRACOVNA: zlib's and minizip's first revisions, whose trees the
+   game's build.lock names. In a folder of your choice:
+   ```
+   git clone https://github.com/kovarex/kpp-zlib
+   git clone https://github.com/kovarex/kpp-minizip
+   cd kpp-zlib
+   git checkout 4234738
+   kpp publish --registry https://kpp.net/registry/
+   git checkout master
+   cd ..\kpp-minizip
+   git checkout 879bba9
+   kpp publish --registry https://kpp.net/registry/
+   git checkout master
+   ```
+   kpp publish builds the library and runs its tests before it signs and sends anything (a failure
+   there sends nothing: tell the coordinator). The two end with
+   `kpp: https://kpp.net/registry/: published zlib 1.3.2#1 (sha256-tree:00aefe13...) by kovarex, who owns the name now`
+   and `... published minizip 2021.5.26#1 (sha256-tree:ce2317df...) by kovarex, who owns the name now`;
+   minizip's zlib comes from kpp.net. https://kpp.net/registry/index/zlib.json then lists the
+   release, and the month's log (https://kpp.net/registry/log/YYYY-MM.jsonl) has a line for each.
+   Tell the coordinator when both are published.
 
 ## 8. CI's access to kpp.net (kovarex)
 kpp's CI writes kpp's packages to `registry/kpp/` with kpp's
@@ -136,6 +210,11 @@ Without these settings it skips kpp.net and says so.
    mirrors the SDL3 zip: actions/cache keeps it, 2026-11-08.)
 
 ## Running it
+- **A new registry.cgi:** build and test it as in step 7, then upload it beside the old one and move
+  it over it, so that no request runs a half-copied program:
+  `scp build\release\registry kpp_kovarex@ssh.<host>.nearlyfreespeech.net:/home/public/registry.cgi.next`,
+  then over SSH
+  `chmod 755 /home/public/registry.cgi.next && mv /home/public/registry.cgi.next /home/public/registry.cgi`.
 - **Realm upgrades:** NFS's "late" setting upgrades about every six months. Before switching, run
   the site's kpp programs (stage 2 on) against the upcoming realm, unless they are statically
   linked.

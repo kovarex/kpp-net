@@ -1,0 +1,134 @@
+// registry.cgi's main: under a web server (CGI: REQUEST_METHOD set) it answers the request; run by kpp.net's admin over
+// SSH, it sets the store up and changes the accounts (README.md, "The admin's commands").
+
+i32 main(i32 argc, char** argv)
+{
+  Registry registry;
+  if (const char* store = std::getenv("KPP_REGISTRY_STORE"))
+    registry.store = store;
+  if (const char* accounts = std::getenv("KPP_REGISTRY_ACCOUNTS"))
+    registry.accounts = accounts;
+  if (const char* archives = std::getenv("KPP_REGISTRY_ARCHIVES_URL"))
+    registry.archivesUrl = archives;
+  if (const char* publish = std::getenv("KPP_REGISTRY_PUBLISH_URL"))
+    registry.publishUrl = publish;
+  if constexpr (config::platform != Platform::Windows)
+    umask(std::posix::mode_t(002));
+  if (std::getenv("REQUEST_METHOD") != nullptr)
+  {
+    // A body larger than a release's files and their zip could be is refused before it is read.
+    if (const char* length = std::getenv("CONTENT_LENGTH"); length && registryTooLong(length, 2 * registry.limit))
+    {
+      http::HttpResponse refused;
+      refused.status = 413;
+      refused.setHeader("Content-Type", "text/plain; charset=utf-8");
+      refused.body = std::toString("error: the request is over ", 2 * registry.limit,
+                                   " bytes, and a release's files are at most ", registry.limit, "\n");
+      http::httpWriteCgiResponse(refused);
+      return 0;
+    }
+    return http::httpCgi(
+      [&registry](const http::HttpRequest& request, http::HttpResponse& response) { registry.handle(request, response); });
+  }
+  std::Vector<std::String> args;
+  for (i32 i = 1; i < argc; ++i)
+    args.push_back(argv[i]);
+  try
+  {
+    return registryCommand(registry, args);
+  }
+  catch (const std::Exception& e)
+  {
+    fprintf(stderr, "error: %s\n", e.what());
+    return 1;
+  }
+}
+
+// A Content-Length over most bytes: more than 15 digits, or a number above it.
+bool registryTooLong(std::StringView length, u64 most)
+{
+  if (length.size() > 15)
+    return true;
+  u64 n = 0;
+  for (char c : length)
+    n = registryDigit(c) ? n * 10 + u64(c - '0') : n;
+  return n > most;
+}
+
+// The admin's commands: `init` sets the store and the accounts up; `maintainer NAME --email EMAIL --key "ssh-ed25519
+// AAAA..." [--admin]` adds a maintainer, or a key to one; `show NAME` shows a maintainer, or who maintains a library.
+i32 registryCommand(Registry& registry, const std::Vector<std::String>& args)
+{
+  if (args.size() == 1 && args[0] == "init")
+  {
+    std::String made = registry.init();
+    std::print(made.empty() ? std::String("the store and the accounts are set up already\n") : made);
+    return 0;
+  }
+  if (args.size() >= 2 && args[0] == "maintainer")
+  {
+    RegistryMaintainer m;
+    bool existing = registry.readMaintainer(args[1], m);
+    if (!existing)
+      m.name = args[1];
+    if (!registryMaintainerName(m.name))
+      throw RegistryError(400, std::toString(m.name, " is no maintainer's name: lowercase letters, digits, - and _, ",
+                                             "starting with a letter, 2 to 39 characters"));
+    for (i32 i = 2; i < args.size(); ++i)
+    {
+      if (args[i] == "--email" && i + 1 < args.size())
+        m.email = args[++i];
+      else if (args[i] == "--key" && i + 1 < args.size())
+      {
+        SshKey key = SshKey::parse(args[++i]);
+        RegistryMaintainer other;
+        if (registry.maintainerOf(key, other) && other.name != m.name)
+          throw RegistryError(400, std::toString("the key ", key.fingerprint(), " is ", other.name, "'s already"));
+        if (!m.hasKey(key))
+          m.keys.push_back(key.line());
+      }
+      else if (args[i] == "--admin")
+        m.admin = true;
+      else
+        return registryUsage();
+    }
+    if (m.email.empty() || m.keys.empty())
+      throw RegistryError(400, "a maintainer has an email and at least one key: --email EMAIL --key \"ssh-ed25519 AAAA...\"");
+    registry.writeMaintainer(m);
+    std::println(existing ? "changed" : "added", " the maintainer ", m.name, m.admin ? " (admin)" : "", ", ", m.keys.size(),
+                 " key(s)");
+    return 0;
+  }
+  if (args.size() == 2 && args[0] == "show")
+  {
+    RegistryMaintainer m;
+    RegistryOwners owners;
+    bool found = false;
+    if (registry.readMaintainer(args[1], m))
+    {
+      std::println("maintainer ", m.name, m.admin ? " (admin)" : "", ", ", m.email);
+      for (const std::String& k : m.keys)
+        std::println("  ", SshKey::parse(k).fingerprint(), " ", k);
+      found = true;
+    }
+    if (registry.readOwners(args[1], owners))
+    {
+      std::println("library ", owners.name, ": maintainers ", owners.list());
+      found = true;
+    }
+    if (!found)
+      std::println("no maintainer or library ", args[1]);
+    return found ? 0 : 1;
+  }
+  return registryUsage();
+}
+
+i32 registryUsage()
+{
+  fprintf(stderr, "usage: registry.cgi init\n"
+                  "       registry.cgi maintainer NAME --email EMAIL --key \"ssh-ed25519 AAAA...\" [--admin]\n"
+                  "       registry.cgi show NAME\n"
+                  "  (under a web server it answers requests; KPP_REGISTRY_STORE and KPP_REGISTRY_ACCOUNTS name its\n"
+                  "  directories)\n");
+  return 2;
+}

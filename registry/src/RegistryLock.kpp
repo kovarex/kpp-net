@@ -1,0 +1,38 @@
+// The store's lock while a request changes it: a directory, which one process at a time can create. One that a killed
+// request left (NFS ends a CGI process after a few minutes of CPU) is taken over once it is ten minutes old.
+class RegistryLock
+{
+public:
+  RegistryLock(const std::String& path) : path(path)
+  {
+    std::filesystem::path directory(path);
+    std::filesystem::create_directories(directory.parent_path());
+    for (i32 attempt = 0;; ++attempt)
+    {
+      std::ErrorCode ec;
+      if (std::filesystem::create_directory(directory, ec))
+        return;
+      if (ec)
+        throw RegistryError(500, std::toString("cannot make the lock ", path, ": ", ec.message()));
+      std::filesystem::file_time_type made = std::filesystem::last_write_time(directory, ec);
+      i64 age = std::FileClock::now().time_since_epoch().count() - made.time_since_epoch().count();
+      if (!ec && age > 600 * 10000000ll)
+      {
+        std::filesystem::remove(directory, ec);
+        continue;
+      }
+      if (attempt == 300)
+        throw RegistryError(503, "the registry is busy with another request for over 30 seconds: try again in a minute");
+      std::thisThread::sleepFor(std::Milliseconds(100));
+    }
+  }
+
+  ~RegistryLock()
+  {
+    std::ErrorCode ec;
+    std::filesystem::remove(std::filesystem::path(this.path), ec);
+  }
+
+private:
+  std::String path;
+};

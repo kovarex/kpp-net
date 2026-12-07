@@ -1,0 +1,395 @@
+// Ed25519 signatures checked (RFC 8032 5.1.7), for the SSH keys maintainers sign with: TweetNaCl's arithmetic
+// (public domain, tweetnacl.c 20140427), a field element as 16 limbs of 16 bits. It checks public data only, so
+// nothing here needs to take the same time for every input.
+
+// An element of the field of 2^255 - 19: 16 limbs of 16 bits, least significant first, loosely reduced.
+struct Ed25519Field
+{
+  i64 limbs[16];
+};
+
+// A point of the curve in extended coordinates: X, Y, Z, T with x = X/Z, y = Y/Z and xy = T/Z.
+struct Ed25519Point
+{
+  Ed25519Field c[4];
+};
+
+// d, 2d, the base point's x and y, and the square root of -1, computed from RFC 8032 5.1's definitions.
+const i64 ED25519_D[16] = {0x78a3, 0x1359, 0x4dca, 0x75eb, 0xd8ab, 0x4141, 0x0a4d, 0x0070,
+                           0xe898, 0x7779, 0x4079, 0x8cc7, 0xfe73, 0x2b6f, 0x6cee, 0x5203};
+const i64 ED25519_D2[16] = {0xf159, 0x26b2, 0x9b94, 0xebd6, 0xb156, 0x8283, 0x149a, 0x00e0,
+                            0xd130, 0xeef3, 0x80f2, 0x198e, 0xfce7, 0x56df, 0xd9dc, 0x2406};
+const i64 ED25519_X[16] = {0xd51a, 0x8f25, 0x2d60, 0xc956, 0xa7b2, 0x9525, 0xc760, 0x692c,
+                           0xdc5c, 0xfdd6, 0xe231, 0xc0a4, 0x53fe, 0xcd6e, 0x36d3, 0x2169};
+const i64 ED25519_Y[16] = {0x6658, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666,
+                           0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666};
+const i64 ED25519_I[16] = {0xa0b0, 0x4a0e, 0x1b27, 0xc4ee, 0xe478, 0xad2f, 0x1806, 0x2f43,
+                           0xd7a7, 0x3dfb, 0x0099, 0x2b4d, 0xdf0b, 0x4fc1, 0x2480, 0x2b83};
+// L, the order of the base point, little-endian.
+const i64 ED25519_L[32] = {0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde, 0x14,
+                           0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10};
+
+Ed25519Field ed25519Field(const i64* limbs)
+{
+  Ed25519Field f;
+  for (i32 i = 0; i < 16; ++i)
+    f.limbs[i] = limbs[i];
+  return f;
+}
+
+Ed25519Field ed25519Small(i64 value)
+{
+  Ed25519Field f;
+  for (i32 i = 0; i < 16; ++i)
+    f.limbs[i] = 0;
+  f.limbs[0] = value;
+  return f;
+}
+
+// Each limb's carry into the next one, the last one's into the first times 38, since 2^256 is 38 (car25519).
+void ed25519Carry(Ed25519Field& o)
+{
+  for (i32 i = 0; i < 16; ++i)
+  {
+    o.limbs[i] += 65536;
+    i64 c = o.limbs[i] >> 16;
+    if (i < 15)
+      o.limbs[i + 1] += c - 1;
+    else
+      o.limbs[0] += 38 * (c - 1);
+    o.limbs[i] -= c * 65536;
+  }
+}
+
+// p and q swapped when b is 1, left as they are when it is 0 (sel25519).
+void ed25519Swap(Ed25519Field& p, Ed25519Field& q, i64 b)
+{
+  i64 mask = ~(b - 1);
+  for (i32 i = 0; i < 16; ++i)
+  {
+    i64 t = mask & (p.limbs[i] ^ q.limbs[i]);
+    p.limbs[i] ^= t;
+    q.limbs[i] ^= t;
+  }
+}
+
+// The element's 32 bytes, fully reduced (pack25519).
+void ed25519Pack(u8* out, const Ed25519Field& n)
+{
+  Ed25519Field t = n;
+  ed25519Carry(t);
+  ed25519Carry(t);
+  ed25519Carry(t);
+  Ed25519Field m = ed25519Small(0);
+  for (i32 j = 0; j < 2; ++j)
+  {
+    m.limbs[0] = t.limbs[0] - 0xffed;
+    for (i32 i = 1; i < 15; ++i)
+    {
+      m.limbs[i] = t.limbs[i] - 0xffff - ((m.limbs[i - 1] >> 16) & 1);
+      m.limbs[i - 1] &= 0xffff;
+    }
+    m.limbs[15] = t.limbs[15] - 0x7fff - ((m.limbs[14] >> 16) & 1);
+    i64 b = (m.limbs[15] >> 16) & 1;
+    m.limbs[14] &= 0xffff;
+    ed25519Swap(t, m, 1 - b);
+  }
+  for (i32 i = 0; i < 16; ++i)
+  {
+    out[2 * i] = u8(t.limbs[i] & 0xff);
+    out[2 * i + 1] = u8((t.limbs[i] >> 8) & 0xff);
+  }
+}
+
+bool ed25519Equal(const Ed25519Field& a, const Ed25519Field& b)
+{
+  u8 x[32];
+  u8 y[32];
+  ed25519Pack(x, a);
+  ed25519Pack(y, b);
+  for (i32 i = 0; i < 32; ++i)
+    if (x[i] != y[i])
+      return false;
+  return true;
+}
+
+// The low bit of the reduced element: the sign of x in a point's encoding (par25519).
+i64 ed25519Parity(const Ed25519Field& a)
+{
+  u8 d[32];
+  ed25519Pack(d, a);
+  return i64(d[0] & 1);
+}
+
+// The element of 32 bytes, their top bit left out (unpack25519).
+void ed25519Unpack(Ed25519Field& o, const u8* n)
+{
+  for (i32 i = 0; i < 16; ++i)
+    o.limbs[i] = i64(n[2 * i]) + i64(n[2 * i + 1]) * 256;
+  o.limbs[15] &= 0x7fff;
+}
+
+void ed25519Add(Ed25519Field& o, const Ed25519Field& a, const Ed25519Field& b)
+{
+  for (i32 i = 0; i < 16; ++i)
+    o.limbs[i] = a.limbs[i] + b.limbs[i];
+}
+
+void ed25519Subtract(Ed25519Field& o, const Ed25519Field& a, const Ed25519Field& b)
+{
+  for (i32 i = 0; i < 16; ++i)
+    o.limbs[i] = a.limbs[i] - b.limbs[i];
+}
+
+// o = a * b (M); o may be a or b.
+void ed25519Multiply(Ed25519Field& o, const Ed25519Field& a, const Ed25519Field& b)
+{
+  i64 t[31];
+  for (i32 i = 0; i < 31; ++i)
+    t[i] = 0;
+  for (i32 i = 0; i < 16; ++i)
+    for (i32 j = 0; j < 16; ++j)
+      t[i + j] += a.limbs[i] * b.limbs[j];
+  for (i32 i = 0; i < 15; ++i)
+    t[i] += 38 * t[i + 16];
+  for (i32 i = 0; i < 16; ++i)
+    o.limbs[i] = t[i];
+  ed25519Carry(o);
+  ed25519Carry(o);
+}
+
+// o = 1 / a, as a^(p - 2) (inv25519).
+void ed25519Invert(Ed25519Field& o, const Ed25519Field& a)
+{
+  Ed25519Field c = a;
+  for (i32 i = 253; i >= 0; --i)
+  {
+    ed25519Multiply(c, c, c);
+    if (i != 2 && i != 4)
+      ed25519Multiply(c, c, a);
+  }
+  o = c;
+}
+
+// o = a^((p - 5) / 8), for a square root (pow2523).
+void ed25519Pow2523(Ed25519Field& o, const Ed25519Field& a)
+{
+  Ed25519Field c = a;
+  for (i32 i = 250; i >= 0; --i)
+  {
+    ed25519Multiply(c, c, c);
+    if (i != 1)
+      ed25519Multiply(c, c, a);
+  }
+  o = c;
+}
+
+// p = p + q (add); q may be p.
+void ed25519PointAdd(Ed25519Point& p, const Ed25519Point& q)
+{
+  Ed25519Field a = ed25519Small(0);
+  Ed25519Field b = ed25519Small(0);
+  Ed25519Field c = ed25519Small(0);
+  Ed25519Field d = ed25519Small(0);
+  Ed25519Field t = ed25519Small(0);
+  ed25519Subtract(a, p.c[1], p.c[0]);
+  ed25519Subtract(t, q.c[1], q.c[0]);
+  ed25519Multiply(a, a, t);
+  ed25519Add(b, p.c[0], p.c[1]);
+  ed25519Add(t, q.c[0], q.c[1]);
+  ed25519Multiply(b, b, t);
+  ed25519Multiply(c, p.c[3], q.c[3]);
+  ed25519Multiply(c, c, ed25519Field(ED25519_D2));
+  ed25519Multiply(d, p.c[2], q.c[2]);
+  ed25519Add(d, d, d);
+  Ed25519Field e = ed25519Small(0);
+  Ed25519Field f = ed25519Small(0);
+  Ed25519Field g = ed25519Small(0);
+  Ed25519Field h = ed25519Small(0);
+  ed25519Subtract(e, b, a);
+  ed25519Subtract(f, d, c);
+  ed25519Add(g, d, c);
+  ed25519Add(h, b, a);
+  ed25519Multiply(p.c[0], e, f);
+  ed25519Multiply(p.c[1], h, g);
+  ed25519Multiply(p.c[2], g, f);
+  ed25519Multiply(p.c[3], e, h);
+}
+
+void ed25519PointSwap(Ed25519Point& p, Ed25519Point& q, i64 b)
+{
+  for (i32 i = 0; i < 4; ++i)
+    ed25519Swap(p.c[i], q.c[i], b);
+}
+
+// The point's 32 bytes (RFC 8032 5.1.2): y, and the low bit of x in the top bit (pack).
+void ed25519PackPoint(u8* out, const Ed25519Point& p)
+{
+  Ed25519Field zi = ed25519Small(0);
+  Ed25519Field tx = ed25519Small(0);
+  Ed25519Field ty = ed25519Small(0);
+  ed25519Invert(zi, p.c[2]);
+  ed25519Multiply(tx, p.c[0], zi);
+  ed25519Multiply(ty, p.c[1], zi);
+  ed25519Pack(out, ty);
+  out[31] ^= u8(ed25519Parity(tx) << 7);
+}
+
+// p = [s]q, s 32 bytes little-endian; q is changed (scalarmult).
+void ed25519ScalarMultiply(Ed25519Point& p, Ed25519Point& q, const u8* s)
+{
+  p.c[0] = ed25519Small(0);
+  p.c[1] = ed25519Small(1);
+  p.c[2] = ed25519Small(1);
+  p.c[3] = ed25519Small(0);
+  for (i32 i = 255; i >= 0; --i)
+  {
+    i64 b = i64((s[i / 8] >> (i & 7)) & 1);
+    ed25519PointSwap(p, q, b);
+    ed25519PointAdd(q, p);
+    ed25519PointAdd(p, p);
+    ed25519PointSwap(p, q, b);
+  }
+}
+
+// p = [s]B, B the base point (scalarbase).
+void ed25519ScalarBase(Ed25519Point& p, const u8* s)
+{
+  Ed25519Point q;
+  q.c[0] = ed25519Field(ED25519_X);
+  q.c[1] = ed25519Field(ED25519_Y);
+  q.c[2] = ed25519Small(1);
+  ed25519Multiply(q.c[3], ed25519Field(ED25519_X), ed25519Field(ED25519_Y));
+  ed25519ScalarMultiply(p, q, s);
+}
+
+// x, 64 signed limbs of 8 bits, modulo L into out's 32 bytes (modL).
+void ed25519ModL(u8* out, i64* x)
+{
+  for (i32 i = 63; i >= 32; --i)
+  {
+    i64 carry = 0;
+    i32 j = i - 32;
+    for (; j < i - 12; ++j)
+    {
+      x[j] += carry - 16 * x[i] * ED25519_L[j - (i - 32)];
+      carry = (x[j] + 128) >> 8;
+      x[j] -= carry * 256;
+    }
+    x[j] += carry;
+    x[i] = 0;
+  }
+  i64 carry = 0;
+  for (i32 j = 0; j < 32; ++j)
+  {
+    x[j] += carry - (x[31] >> 4) * ED25519_L[j];
+    carry = x[j] >> 8;
+    x[j] &= 255;
+  }
+  for (i32 j = 0; j < 32; ++j)
+    x[j] -= carry * ED25519_L[j];
+  for (i32 i = 0; i < 32; ++i)
+  {
+    x[i + 1] += x[i] >> 8;
+    out[i] = u8(x[i] & 255);
+  }
+}
+
+// -A from a public key's 32 bytes (unpackneg); false when they are not a point's canonical encoding (RFC 8032 5.1.3:
+// y not below p, no square root for x, or x 0 with its sign bit set).
+bool ed25519UnpackNegated(Ed25519Point& r, const u8* encoded)
+{
+  Ed25519Field one = ed25519Small(1);
+  Ed25519Field d = ed25519Field(ED25519_D);
+  r.c[2] = one;
+  ed25519Unpack(r.c[1], encoded);
+  u8 again[32];
+  ed25519Pack(again, r.c[1]);
+  for (i32 i = 0; i < 32; ++i)
+    if (again[i] != (i == 31 ? u8(encoded[i] & 0x7f) : encoded[i]))
+      return false;
+  Ed25519Field num = ed25519Small(0);
+  Ed25519Field den = ed25519Small(0);
+  ed25519Multiply(num, r.c[1], r.c[1]);
+  ed25519Multiply(den, num, d);
+  ed25519Subtract(num, num, r.c[2]);
+  ed25519Add(den, r.c[2], den);
+  Ed25519Field den2 = ed25519Small(0);
+  Ed25519Field den4 = ed25519Small(0);
+  Ed25519Field den6 = ed25519Small(0);
+  Ed25519Field t = ed25519Small(0);
+  ed25519Multiply(den2, den, den);
+  ed25519Multiply(den4, den2, den2);
+  ed25519Multiply(den6, den4, den2);
+  ed25519Multiply(t, den6, num);
+  ed25519Multiply(t, t, den);
+  ed25519Pow2523(t, t);
+  ed25519Multiply(t, t, num);
+  ed25519Multiply(t, t, den);
+  ed25519Multiply(t, t, den);
+  ed25519Multiply(r.c[0], t, den);
+  Ed25519Field check = ed25519Small(0);
+  ed25519Multiply(check, r.c[0], r.c[0]);
+  ed25519Multiply(check, check, den);
+  if (!ed25519Equal(check, num))
+    ed25519Multiply(r.c[0], r.c[0], ed25519Field(ED25519_I));
+  ed25519Multiply(check, r.c[0], r.c[0]);
+  ed25519Multiply(check, check, den);
+  if (!ed25519Equal(check, num))
+    return false;
+  if (ed25519Equal(r.c[0], ed25519Small(0)) && (encoded[31] >> 7) != 0)
+    return false;
+  if (ed25519Parity(r.c[0]) == i64(encoded[31] >> 7))
+    ed25519Subtract(r.c[0], ed25519Small(0), r.c[0]);
+  ed25519Multiply(r.c[3], r.c[0], r.c[1]);
+  return true;
+}
+
+// Whether the 32 bytes, little-endian, are a number below L (RFC 8032 5.1.7: a signature's S must be).
+bool ed25519BelowL(const u8* s)
+{
+  for (i32 i = 31; i >= 0; --i)
+  {
+    if (i64(s[i]) < ED25519_L[i])
+      return true;
+    if (i64(s[i]) > ED25519_L[i])
+      return false;
+  }
+  return false;
+}
+
+// Whether signature (64 bytes: R, then S) is publicKey's (32 bytes) over message (RFC 8032 5.1.7): [S]B = R + [k]A,
+// k = SHA-512(R || A || message) mod L, checked as TweetNaCl's crypto_sign_open does, with S below L.
+bool ed25519Verify(std::StringView publicKey, std::StringView message, std::StringView signature)
+{
+  if (publicKey.size() != 32 || signature.size() != 64)
+    return false;
+  const u8* key = (const u8*)publicKey.data();
+  const u8* rs = (const u8*)signature.data();
+  if (!ed25519BelowL(rs + 32))
+    return false;
+  Ed25519Point negated;
+  if (!ed25519UnpackNegated(negated, key))
+    return false;
+  Sha512 hash;
+  hash.update(signature.substr(0, 32));
+  hash.update(publicKey);
+  hash.update(message);
+  std::String digest = hash.finish();
+  i64 wide[64];
+  for (i32 i = 0; i < 64; ++i)
+    wide[i] = i64(u8(digest[i]));
+  u8 k[32];
+  ed25519ModL(k, wide);
+  Ed25519Point p;
+  ed25519ScalarMultiply(p, negated, k);
+  Ed25519Point base;
+  ed25519ScalarBase(base, rs + 32);
+  ed25519PointAdd(p, base);
+  u8 packed[32];
+  ed25519PackPoint(packed, p);
+  for (i32 i = 0; i < 32; ++i)
+    if (packed[i] != rs[i])
+      return false;
+  return true;
+}

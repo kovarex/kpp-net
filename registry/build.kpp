@@ -1,0 +1,10 @@
+// registry: kpp.net's registry service, registry.cgi (README.md). `kpp` here builds it, `kpp --test` runs its tests.
+// The official libraries come with kpp (its libraries/ directory).
+void build(Project& project)
+{
+  project.minimumKpp = "0.2.2205";
+  Executable& registry = project.executable("registry", {"src"});
+  registry.argument("--this-reference"); // `this` is the object, written `this.x` and `&this` (kpp's design.md 23d)
+  for (std::StringView name : {"json", "http", "url", "sha256", "base64"})
+    registry.use(name);
+}

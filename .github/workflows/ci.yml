@@ -1,10 +1,11 @@
-# kppsite built and tested with kpp's latest release, the one a run by hand names, or the latest of
-# the night (kpp's own CI tested kppsite until it moved here, 2026-12-07; the nightly run is what
-# notices a kpp release that breaks it): on Linux and on Windows its tests and a run over kpp's
-# repository with fixture/registry as the store, which must write the fixture's library pages; its
-# tests built for FreeBSD 14.3 (NFS's system) on Windows, whose kpp package carries FreeBSD's sysroot,
-# and run in a FreeBSD VM; and registry/tree_hash.py compared with kpp's. Nothing here connects to
-# kpp.net.
+# kppsite and registry.cgi built and tested with kpp's latest release, the one a run by hand names,
+# or the latest of the night (kpp's own CI tested kppsite until it moved here, 2026-12-07; the nightly
+# run is what notices a kpp release that breaks them): on Linux and on Windows their tests and a run
+# of kppsite over kpp's repository with fixture/registry as the store, which must write the fixture's
+# library pages; their tests built for FreeBSD 14.3 (NFS's system) on Windows, whose kpp package
+# carries FreeBSD's sysroot, and run in a FreeBSD VM, and registry.cgi built for it; on Linux,
+# registry/e2e/run.sh, registry.cgi under Apache with the zlib and minizip ports published to it; and
+# registry/tree_hash.py compared with kpp's. Nothing here connects to kpp.net.
 name: ci
 
 on:
@@ -68,7 +69,7 @@ jobs:
       # kpp's code style (its docs/code-style.md), the rules kpp's own tests check: its tools/style/kppstyle.py
       # --fix corrects them.
       - name: code style
-        run: python3 -I kpp/tools/style/kppstyle.py --fixable --tracked site
+        run: python3 -I kpp/tools/style/kppstyle.py --fixable --tracked site registry
 
       # Clang 19 and its lld, which kpp's Linux release builds with (its README.txt). apt with time
       # limits, tried 3 times, as kpp's CI does (an Ubuntu mirror once held it for 40 minutes).
@@ -106,6 +107,33 @@ jobs:
           kpp --no-server --debug
           ./build/debug/kppsite --out "$RUNNER_TEMP/site" --repository ../kpp --registry fixture/registry
           test -f "$RUNNER_TEMP/site/libraries/thirdparty.html" || { echo "no page for the fixture registry's library"; exit 1; }
+
+      - name: registry's tests
+        working-directory: registry
+        run: kpp --no-server --test
+
+      # registry.cgi end to end (registry/e2e/run.sh, as root: it adds a user and runs Ubuntu's apache2): kpp publish
+      # sends the ports' masters to it over HTTPS, and a program builds from it. It needs kpp 0.2.2260 or later, which
+      # publishes over HTTPS (kpp --help shows it); with an older kpp, which a run by hand may name, the step says so in
+      # the summary and passes.
+      - uses: actions/checkout@v4
+        with:
+          repository: kovarex/kpp-zlib
+          path: ports/kpp-zlib
+
+      - uses: actions/checkout@v4
+        with:
+          repository: kovarex/kpp-minizip
+          path: ports/kpp-minizip
+
+      - name: registry.cgi end to end
+        run: |
+          if ! kpp --help 2>&1 | grep -q -F 'kpp publish (--registry URL'; then
+            echo "registry.cgi end to end: not run, kpp ${{ needs.kpp.outputs.tag }} does not publish over HTTPS" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          command -v apache2 >/dev/null || timeout 600 sudo apt-get install -y -q apache2
+          sudo -E sh registry/e2e/run.sh "$(command -v kpp)" ports/kpp-zlib ports/kpp-minizip
 
   windows:
     needs: kpp
@@ -152,32 +180,62 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "kppsite failed ($LASTEXITCODE)" }
           if (-not (Test-Path "$env:RUNNER_TEMP\site\libraries\thirdparty.html")) { throw "no page for the fixture registry's library" }
 
-      # The tests built for FreeBSD 14.3 with the package's sysroot (kpp --target freebsd --no-run
-      # --test names the program it built), for the freebsd job.
-      - name: kppsite's tests built for FreeBSD
-        working-directory: site
+      - name: registry's tests
+        working-directory: registry
+        shell: pwsh
+        run: |
+          kpp --no-server --test
+          if ($LASTEXITCODE -ne 0) { throw "kpp --test failed ($LASTEXITCODE)" }
+
+      # Both projects' tests built for FreeBSD 14.3 with the package's sysroot (kpp --target freebsd
+      # --no-run --test names the program it built), for the freebsd job.
+      - name: the tests built for FreeBSD
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
-          $log = & kpp --no-server --target freebsd --no-run --test 2>&1 | ForEach-Object { "$_" }
-          $code = $LASTEXITCODE
-          $log
-          if ($code -ne 0) { throw "kpp --target freebsd --no-run --test failed ($code)" }
-          $elf = $log | ForEach-Object { if ($_ -match '^kpp --test: built (.*) \(not run: --no-run\)$') { $Matches[1] } } | Select-Object -First 1
-          if (-not $elf -or -not (Test-Path $elf)) { throw 'kpp named no test program' }
           New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\freebsd" | Out-Null
-          Copy-Item $elf "$env:RUNNER_TEMP\freebsd\kppsite-tests.elf"
+          foreach ($project in 'site', 'registry') {
+            Push-Location $project
+            $log = & kpp --no-server --target freebsd --no-run --test 2>&1 | ForEach-Object { "$_" }
+            $code = $LASTEXITCODE
+            Pop-Location
+            $log
+            if ($code -ne 0) { throw "kpp --target freebsd --no-run --test failed in $project ($code)" }
+            $elf = $log | ForEach-Object { if ($_ -match '^kpp --test: built (.*) \(not run: --no-run\)$') { $Matches[1] } } | Select-Object -First 1
+            if ($elf -and -not [System.IO.Path]::IsPathRooted($elf)) { $elf = Join-Path $project $elf }
+            if (-not $elf -or -not (Test-Path $elf)) { throw "kpp named no test program in $project" }
+            Copy-Item $elf "$env:RUNNER_TEMP\freebsd\$project-tests.elf"
+          }
 
       - uses: actions/upload-artifact@v4
         with:
-          name: kppsite-freebsd
-          path: ${{ runner.temp }}/freebsd/kppsite-tests.elf
+          name: tests-freebsd
+          path: ${{ runner.temp }}/freebsd/*-tests.elf
           retention-days: 3
           if-no-files-found: error
 
-  # The tests in a FreeBSD 14.3 VM, from the checkout's site/ (they read fixture/), at most 120 s and
-  # 4 GB of address space, as kpp's libraries_freebsd_run: the job fails unless they end with
-  # "N tests, 0 failed" and exit code 0.
+      # registry.cgi for kpp.net, a static FreeBSD 14.3 program, as RUNBOOK.md's step 7 builds it on
+      # PC-PRACOVNA.
+      - name: registry.cgi built for FreeBSD
+        working-directory: registry
+        shell: pwsh
+        run: |
+          kpp --no-server --target freebsd --release
+          if ($LASTEXITCODE -ne 0) { throw "kpp --target freebsd --release failed ($LASTEXITCODE)" }
+          if (-not (Test-Path build\release\registry)) { Get-ChildItem build\release; throw 'no build\release\registry' }
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\cgi" | Out-Null
+          Copy-Item build\release\registry "$env:RUNNER_TEMP\cgi\registry.cgi"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: registry-cgi-freebsd
+          path: ${{ runner.temp }}/cgi/registry.cgi
+          retention-days: 30
+          if-no-files-found: error
+
+  # The tests in a FreeBSD 14.3 VM, each from its project's directory in the checkout (they read
+  # fixture/), at most 120 s and 4 GB of address space, as kpp's libraries_freebsd_run: the job fails
+  # unless each ends with "N tests, 0 failed" and exit code 0.
   freebsd:
     needs: windows
     runs-on: ubuntu-latest
@@ -187,10 +245,10 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: kppsite-freebsd
+          name: tests-freebsd
           path: freebsd
 
-      - name: kppsite's tests on FreeBSD 14.3
+      - name: the tests on FreeBSD 14.3
         uses: vmactions/freebsd-vm@c46abacb49f09938ca4e1702d15d836285d694cc # v1.5.9, as kpp's CI
         with:
           release: '14.3'
@@ -198,16 +256,25 @@ jobs:
           copyback: true
           run: |
             freebsd-version
-            cp freebsd/kppsite-tests.elf /tmp/kppsite-tests && chmod +x /tmp/kppsite-tests
-            (cd site && ulimit -v 4194304 && exec timeout 120 /tmp/kppsite-tests) > freebsd/run.log 2>&1
-            echo "exit $?" >> freebsd/run.log
-            cat freebsd/run.log
+            for project in site registry; do
+              cp freebsd/$project-tests.elf /tmp/$project-tests && chmod +x /tmp/$project-tests
+              (cd $project && ulimit -v 4194304 && exec timeout 120 /tmp/$project-tests) > freebsd/$project.log 2>&1
+              echo "exit $?" >> freebsd/$project.log
+              cat freebsd/$project.log
+            done
 
       - name: Summary
         if: always()
         run: |
-          log=freebsd/run.log
-          last=$(grep -E '^[0-9]+ tests?, [0-9]+ failed$' "$log" 2>/dev/null | tail -n 1)
-          code=$(grep -E '^exit [0-9]+$' "$log" 2>/dev/null | tail -n 1)
-          { echo '### kppsite on FreeBSD 14.3'; echo; echo "    ${last:-no summary line}, ${code:-no exit code}"; } >> "$GITHUB_STEP_SUMMARY"
-          [ "$code" = "exit 0" ] && echo "$last" | grep -q ', 0 failed$'
+          passed=yes
+          { echo '### kppsite and registry.cgi on FreeBSD 14.3'; echo; } >> "$GITHUB_STEP_SUMMARY"
+          for project in site registry; do
+            log=freebsd/$project.log
+            last=$(grep -E '^[0-9]+ tests?, [0-9]+ failed$' "$log" 2>/dev/null | tail -n 1)
+            code=$(grep -E '^exit [0-9]+$' "$log" 2>/dev/null | tail -n 1)
+            echo "    $project: ${last:-no summary line}, ${code:-no exit code}" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$code" != "exit 0" ] || ! echo "$last" | grep -q ', 0 failed$'; then
+              passed=no
+            fi
+          done
+          [ "$passed" = yes ]

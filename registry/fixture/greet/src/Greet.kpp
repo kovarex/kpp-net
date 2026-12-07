@@ -1,0 +1,2 @@
+// Says hello to name.
+std::String greet(std::StringView name) { return "hello " + std::String(name); }

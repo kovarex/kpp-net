@@ -1,0 +1,4 @@
+requires config::platform != Platform::Windows;
+// The C library's umask, which registry.cgi sets to 002 (README.md, "The admin's commands"): the web server's user writes
+// the store and the accounts, and the admin, in their group, can still change what it wrote.
+extern "C" std::posix::mode_t umask(std::posix::mode_t mask);

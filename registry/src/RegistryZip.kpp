@@ -1,0 +1,127 @@
+// A release's archive as kpp publish writes it (kpp's Store.cpp, zipOf): a zip of stored entries. Read with the rules
+// of kpp's own reading of a store (Store.cpp, unzip), but for deflated entries, which kpp publish does not write.
+
+// The CRC-32 a zip keeps of each file (ISO 3309's, zlib's crc32).
+u32 registryCrc32(std::StringView data)
+{
+  u32 crc = 0xFFFFFFFFu;
+  for (char c : data)
+  {
+    crc ^= u32(u8(c));
+    for (i32 k = 0; k < 8; ++k)
+      crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+  }
+  return ~crc;
+}
+
+u32 registryU16At(std::StringView z, u64 at) { return u32(u8(z[at])) | (u32(u8(z[at + 1])) << 8); }
+u32 registryU32At(std::StringView z, u64 at) { return registryU16At(z, at) | (registryU16At(z, at + 2) << 16); }
+
+// A path in an archive that unpacks inside its directory on every platform: UTF-8, parts separated by '/', none
+// empty, . or .., no \, : or control character, at most 1024 bytes.
+bool registrySafePath(std::StringView path)
+{
+  if (path.empty() || path.size() > 1024 || path[0] == '/' || path[path.size() - 1] == '/' || !registryUtf8(path))
+    return false;
+  for (char c : path)
+    if (u8(c) < 0x20 || c == '\\' || c == ':' || u8(c) == 0x7F)
+      return false;
+  u64 at = 0;
+  while (at <= path.size())
+  {
+    u64 slash = path.find('/', at);
+    u64 end = slash == std::StringView::npos ? path.size() : slash;
+    std::StringView part = path.substr(at, end - at);
+    if (part.empty() || part == "." || part == "..")
+      return false;
+    at = end + 1;
+  }
+  return true;
+}
+
+// The archive's files, in the order of its central directory; a zip that is not one kpp publish writes, a damaged
+// entry, a path that does not stay inside its directory, an encrypted or special entry, or two paths that differ
+// only in letter case throw RegistryError, as do files larger than limit bytes in all.
+std::Vector<RegistryFile> registryUnzip(std::StringView z, u64 limit)
+{
+  u64 end = std::StringView::npos;
+  if (z.size() >= 22)
+    for (u64 at = z.size() - 22;; --at)
+    {
+      if (registryU32At(z, at) == 0x06054b50u)
+      {
+        end = at;
+        break;
+      }
+      if (at == 0 || z.size() - at > 22 + 65535)
+        break;
+    }
+  if (end == std::StringView::npos)
+    throw RegistryError(400, "the archive is not a zip (no end of its central directory)");
+  u64 entries = registryU16At(z, end + 10);
+  u64 size = registryU32At(z, end + 12);
+  u64 offset = registryU32At(z, end + 16);
+  if (entries == 0xFFFF || offset == 0xFFFFFFFFu || offset + size > end)
+    throw RegistryError(400, "the archive's central directory is not where it says (or it is a zip64, which a release is not)");
+  std::Vector<RegistryFile> files;
+  std::HashMap<std::String, std::String> lowered;
+  u64 total = 0;
+  u64 at = offset;
+  for (u64 k = 0; k < entries; ++k)
+  {
+    if (at + 46 > end || registryU32At(z, at) != 0x02014b50u)
+      throw RegistryError(400, std::toString("the archive's central directory entry ", k + 1, " is damaged"));
+    u32 flags = registryU16At(z, at + 8);
+    u32 method = registryU16At(z, at + 10);
+    u32 crc = registryU32At(z, at + 16);
+    u64 packed = registryU32At(z, at + 20);
+    u64 length = registryU32At(z, at + 24);
+    u64 nameLength = registryU16At(z, at + 28);
+    u64 skipped = u64(registryU16At(z, at + 30)) + registryU16At(z, at + 32);
+    u32 attributes = registryU32At(z, at + 38);
+    u64 local = registryU32At(z, at + 42);
+    if (at + 46 + nameLength > end)
+      throw RegistryError(400, std::toString("the archive's central directory entry ", k + 1, " is damaged"));
+    std::String name(z.substr(at + 46, nameLength));
+    at += 46 + nameLength + skipped;
+    if (!name.empty() && name[name.size() - 1] == '/' && length == 0)
+      continue; // a directory's entry
+    u32 type = (attributes >> 16) & 0170000u;
+    if (!registrySafePath(name))
+      throw RegistryError(400, std::toString("the archive holds ", name,
+                                             ", a path that does not stay inside its directory on every platform"));
+    if ((flags & 1u) != 0)
+      throw RegistryError(400, std::toString("the archive holds ", name, " encrypted"));
+    if (type != 0 && type != 0100000u)
+      throw RegistryError(400, std::toString("the archive holds ", name, ", which is no regular file (a symbolic link?)"));
+    if (method != 0 || packed != length)
+      throw RegistryError(400, std::toString("the archive holds ", name, " packed by method ", method,
+                                             ": kpp.net takes the stored archives kpp publish writes"));
+    // The local header says what the central directory says (tools that read one or the other see the same files).
+    if (local + 30 + nameLength > end || registryU32At(z, local) != 0x04034b50u || registryU16At(z, local + 6) != flags ||
+        registryU16At(z, local + 8) != method || registryU32At(z, local + 14) != crc || registryU32At(z, local + 18) != packed ||
+        registryU32At(z, local + 22) != length || registryU16At(z, local + 26) != nameLength ||
+        z.substr(local + 30, nameLength) != name)
+      throw RegistryError(400, std::toString("the archive's local header of ", name,
+                                             " is damaged, or says other than its central directory"));
+    u64 data = local + 30 + nameLength + registryU16At(z, local + 28);
+    total += length;
+    if (data + packed > end || total > limit)
+    {
+      std::String why = std::toString("the archive's ", name, " is damaged, or its files are over a release's ", limit, " bytes");
+      throw RegistryError(data + packed > end ? 400 : 413, why);
+    }
+    std::String content(z.substr(data, packed));
+    if (registryCrc32(content) != crc)
+      throw RegistryError(400, std::toString("the archive's ", name, " does not match its CRC (damaged)"));
+    std::String folded = registryLowerCase(name);
+    if (lowered.find(folded) != lowered.end())
+      throw RegistryError(400, std::toString("the archive holds ", name, " and ", lowered[folded],
+                                             ", which differ only in letter case"));
+    lowered[folded] = name;
+    files.push_back(RegistryFile{name, content});
+  }
+  if (files.size() > 65535)
+    throw RegistryError(413, std::toString("the archive holds ", files.size(), " files, over a release's 65535"));
+  return files;
+}

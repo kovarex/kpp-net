@@ -1,0 +1,43 @@
+// A maintainer on kpp.net (library-registry.md, decision 9): a name, an email kpp.net keeps private, and the Ed25519
+// keys they sign with. The accounts directory keeps each in maintainers/NAME.json; the admin gives a name to someone
+// else and removes releases.
+struct RegistryMaintainer
+{
+  static RegistryMaintainer read(const json::JsonValue& j)
+  {
+    RegistryMaintainer m;
+    m.name = j["name"].asString();
+    m.email = j["email"].asString();
+    m.admin = j["admin"].asBool();
+    const json::JsonValue& keys = j["keys"];
+    for (i32 i = 0; i < keys.size(); ++i)
+      m.keys.push_back(keys[i].asString());
+    return m;
+  }
+
+  json::JsonValue json() const
+  {
+    json::JsonValue j = json::JsonValue::object();
+    j.set("name", this.name);
+    j.set("email", this.email);
+    j.set("admin", this.admin);
+    json::JsonValue keys = json::JsonValue::array();
+    for (const std::String& k : this.keys)
+      keys.push(k);
+    j.set("keys", keys);
+    return j;
+  }
+
+  bool hasKey(const SshKey& key) const
+  {
+    for (const std::String& line : this.keys)
+      if (SshKey::parse(line).blob == key.blob)
+        return true;
+    return false;
+  }
+
+  std::String name;
+  std::String email;
+  bool admin = false;
+  std::Vector<std::String> keys; // "ssh-ed25519 AAAA..." lines, without comments
+};

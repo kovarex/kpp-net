@@ -4,9 +4,10 @@ kpp.net is [kpp](https://github.com/kovarex/kpp)'s web page and its library regi
 is, its documents, a page for each library) and the endpoint of the libraries' API, which `kpp publish` sends
 signed releases to and `kpp update` reads (kovarex, 2026-12-07: "not only the endpoint for the libraries
 updating API but also a regular web page"). This repository holds what runs it: kppsite, the site generator in
-kpp ([site/](site/README.md)), the runbook for the hosting ([RUNBOOK.md](RUNBOOK.md)), the hook that mirrors
-kpp.net's repositories to GitHub and the daily backup pull; the API (`registry.cgi`, later a kpp HTTP daemon
-serving the site too) comes here when it is built.
+kpp ([site/](site/README.md)), the registry's service, `registry.cgi`, which takes the releases `kpp publish`
+sends ([registry/](registry/README.md); later a kpp HTTP daemon may serve the site too), the runbook for the
+hosting ([RUNBOOK.md](RUNBOOK.md)), the hook that mirrors kpp.net's repositories to GitHub and the daily backup
+pull.
 
 It was kpp's `kppnet/` directory until 2026-12-07 and moved here with its history: `git log` shows the commits
 that changed these files there, whose messages name them as `kppnet/...` and say what else they changed in kpp.
@@ -38,6 +39,7 @@ The design, with what NFS offers, is in
 | [git/post-receive](git/post-receive) | the hook on kpp.net that pushes every update to GitHub (if NFS allows outbound connections) |
 | [backup/pull-backup.ps1](backup/pull-backup.ps1) | the daily pull of kpp.net's repositories and registry files to PC-PRACOVNA (NFS allows automated SSH for one backup a day) |
 | [site/](site/README.md) | kppsite, the site generator in kpp: kpp's readme as the front page, docs and library pages as static files (stage 1) |
+| [registry/](registry/README.md) | `registry.cgi`, the registry's service in kpp: maintainers' signed releases checked and written into the store (stage 2), and the admin's commands |
 | [registry/tree_hash.py](registry/tree_hash.py) | a copy of kpp's reference tree hash, with which the backup checks every archive; CI fails when it is not kpp's |
 
 An earlier version of this directory held a self-hosted Forgejo kit for a rented VM. It was
@@ -45,14 +47,16 @@ dropped when the hosting moved to NFS (git history: fadded0..d232b14).
 
 ## Building and testing
 
-kppsite builds with kpp's latest release, which brings the official libraries it uses (json, markdown,
-html, url): `kpp --test` in [site/](site/README.md) runs its tests. CI
-([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on every push to master, every pull request
-and every night, with kpp's latest release (or the one a run by hand names): on Linux and on Windows,
-kppsite's tests and a run over kpp's repository with the fixture registry, which must write the
-fixture's library pages; its tests built for FreeBSD 14.3, NFS's system, then run in a FreeBSD VM; kpp's
-code style; and the check that registry/tree_hash.py is kpp's. The nightly run is what notices a kpp
-release that breaks kppsite, which kpp's own CI tested until the move.
+kppsite and registry.cgi build with kpp's latest release, which brings the official libraries they use
+(json, markdown, html, url, http, sha256, base64): `kpp --test` in [site/](site/README.md) and in
+[registry/](registry/README.md) runs their tests. CI ([.github/workflows/ci.yml](.github/workflows/ci.yml))
+runs on every push to master, every pull request and every night, with kpp's latest release (or the one a
+run by hand names): on Linux and on Windows, both projects' tests and a run of kppsite over kpp's
+repository with the fixture registry, which must write the fixture's library pages; their tests built for
+FreeBSD 14.3, NFS's system, then run in a FreeBSD VM, and registry.cgi built for it (the artifact
+registry-cgi-freebsd); on Linux, registry/e2e/run.sh, registry.cgi under Apache with the zlib and minizip
+ports published to it over HTTPS (kpp 0.2.2260 or later); kpp's code style; and the check that
+registry/tree_hash.py is kpp's. The nightly run is what notices a kpp release that breaks them.
 
 ## What kovarex provides or does by hand
 No thread can do these: they need his NFS account, his keys or his answers.

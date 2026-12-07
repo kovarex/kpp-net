@@ -1,0 +1,293 @@
+// kpp.net's registry service, registry.cgi (README.md): maintainers' signed releases into the store, the files
+// https://kpp.net/registry/ serves (kpp's kppnet/registry/layout.md), and who may publish what into the accounts,
+// a directory the web does not serve.
+struct Registry
+{
+  // The store's and the accounts' directories and the store's config.json and .htaccess, each made where it is
+  // missing (what is there is kept). Returns what it made, a line each.
+  std::String init() const
+  {
+    std::String made;
+    std::Vector<std::String> directories;
+    for (std::StringView d : {"/index", "/archives", "/log"})
+      directories.push_back(this.store + d);
+    for (std::StringView d : {"/maintainers", "/names"})
+      directories.push_back(this.accounts + d);
+    for (const std::String& directory : directories)
+      if (!std::filesystem::is_directory(std::filesystem::path(directory)))
+      {
+        std::filesystem::create_directories(std::filesystem::path(directory));
+        made << "made " << directory << "\n";
+      }
+    std::String config = this.store + "/index/config.json";
+    if (!registryIsFile(config))
+    {
+      registryWriteFile(config, std::toString("{\"format\": 1, \"hash\": \"sha256-tree\", \"archives\": ",
+                                              json::writeJson(json::JsonValue(this.archivesUrl)), ", \"publish\": ",
+                                              json::writeJson(json::JsonValue(this.publishUrl)), "}\n"));
+      made << "wrote " << config << "\n";
+    }
+    std::String htaccess = this.store + "/.htaccess";
+    if (!registryIsFile(htaccess))
+    {
+      registryWriteFile(htaccess, REGISTRY_HTACCESS);
+      made << "wrote " << htaccess << "\n";
+    }
+    return made;
+  }
+
+  // The answer to a request: POST .../publish takes a release; GET of the program itself says what it is.
+  void handle(const http::HttpRequest& request, http::HttpResponse& response)
+  {
+    response.setHeader("Content-Type", "text/plain; charset=utf-8");
+    std::StringView path = request.path;
+    std::StringView action = path.substr(path.rfind('/') + 1);
+    try
+    {
+      if (action == "publish")
+      {
+        if (request.method != "POST")
+          throw RegistryError(405, "publish takes a POST, as kpp publish sends it");
+        response.body = this.publish(request) + "\n";
+        return;
+      }
+      if (action.empty() || action.endsWith(".cgi"))
+      {
+        response.body = "kpp.net's registry: kpp publish sends a library's releases to publish here "
+                        "(https://github.com/kovarex/kpp-net)\n";
+        return;
+      }
+      throw RegistryError(404, std::toString("the registry has no ", action, " (it takes publish)"));
+    }
+    catch (const RegistryError& e)
+    {
+      response.status = e.status;
+      response.body = std::toString("error: ", e.what(), "\n");
+    }
+    catch (const http::HttpError& e)
+    {
+      response.status = e.status;
+      response.body = std::toString("error: ", e.what(), "\n");
+    }
+  }
+
+  // A release from kpp publish (multipart: release, the JSON of its index entry's fields; archive, its zip;
+  // signature, ssh-keygen -Y sign's), checked and written into the store: the archive, its manifest and its
+  // signature, then the index, then the log. Returns what it did; a refusal throws RegistryError.
+  std::String publish(const http::HttpRequest& request)
+  {
+    std::Vector<http::HttpPart> parts = request.multipart();
+    const http::HttpPart* releasePart = registryPart(parts, "release");
+    const http::HttpPart* archivePart = registryPart(parts, "archive");
+    const http::HttpPart* signaturePart = registryPart(parts, "signature");
+    if (!releasePart || !archivePart || !signaturePart)
+      throw RegistryError(400, "a release comes as the parts release, archive and signature, as kpp publish sends it");
+    json::JsonValue sent;
+    json::JsonParseError parseError;
+    if (!json::tryParseJson(releasePart->data, sent, &parseError))
+      throw RegistryError(400, std::toString("the release is not JSON: ", parseError.what()));
+    RegistryRelease release = RegistryRelease::read(sent);
+    SshSignature signature = SshSignature::parse(signaturePart->data);
+    if (!signature.verify("kpp-release", release.signedText()))
+      throw RegistryError(403, std::toString("the signature is not one by ", signature.key.fingerprint(), " over ",
+                                             release.shown(), " (", release.tree, ") in the namespace kpp-release"));
+    RegistryMaintainer maintainer;
+    if (!this.maintainerOf(signature.key, maintainer))
+      throw RegistryError(403, std::toString("the key ", signature.key.fingerprint(), " is no maintainer's on kpp.net"));
+    std::Vector<RegistryFile> files = registryUnzip(archivePart->data, this.limit);
+    registryCheckFiles(files);
+    std::String manifest = registryManifest(files);
+    std::String tree = registryTreeOf(manifest);
+    if (tree != release.tree)
+      throw RegistryError(400, std::toString("the archive's files hash to ", tree, ", and the release is ", release.tree));
+    files.clear();
+
+    if (!registryIsFile(this.store + "/index/config.json"))
+      throw RegistryError(500, std::toString("the store ", this.store, " is not set up: registry.cgi init makes it"));
+    RegistryLock lock(this.accounts + "/lock");
+    RegistryOwners owners;
+    bool known = this.readOwners(release.name, owners);
+    if (known && !owners.maintains(maintainer.name))
+      throw RegistryError(403, std::toString(release.name, " is maintained by ", owners.list(), ", and ", maintainer.name,
+                                             " is not one of them: an owner of it adds maintainers"));
+    if (!known && registryReservedName(release.name))
+      throw RegistryError(403, std::toString(release.name, " is a name no library takes (kpp's, the standard library's or a ",
+                                             "word of the language)"));
+    std::String indexPath = this.store + "/index/" + release.name + ".json";
+    json::JsonValue index = json::JsonValue::object();
+    if (registryIsFile(indexPath))
+    {
+      if (!json::tryParseJson(registryReadFile(indexPath), index) || !index.isObject() || !index.contains("releases") ||
+          !index["releases"].isArray())
+        throw RegistryError(500, std::toString(indexPath, " is not a library's index: the store is damaged"));
+      if (!known)
+        throw RegistryError(500, std::toString("the store has releases of ", release.name,
+                                               ", and the accounts no maintainer of it: the admin sets them"));
+    }
+    else
+    {
+      index.set("name", release.name);
+      index.set("releases", json::JsonValue::array());
+    }
+    this.checkOrder(release, index["releases"]);
+
+    std::String hex = std::String(std::StringView(release.tree).substr(12));
+    std::String relative = std::toString("archives/", std::StringView(hex).substr(0, 2), "/", hex);
+    std::String base = this.store + "/" + relative;
+    if (registryIsFile(base + ".manifest") && registryReadFile(base + ".manifest") != manifest)
+      throw RegistryError(500, std::toString(base, ".manifest is not this release's manifest: the store is damaged"));
+    if (registryIsFile(base + ".sig") && registryReadFile(base + ".sig") != signaturePart->data)
+      throw RegistryError(409, std::toString("the files of ", release.shown(), " are in the store already, signed as another ",
+                                             "release"));
+    if (!registryIsFile(base + ".zip"))
+      registryWriteFile(base + ".zip", archivePart->data);
+    if (!registryIsFile(base + ".manifest"))
+      registryWriteFile(base + ".manifest", manifest);
+    if (!registryIsFile(base + ".sig"))
+      registryWriteFile(base + ".sig", signaturePart->data);
+    std::String archived = registryReadFile(base + ".zip");
+    std::String published = this.now.empty() ? registryUtcNow("%Y-%m-%dT%H:%M:%SZ") : this.now;
+    std::String archiveSha256 = sha256::sha256(archived).hex();
+    json::JsonValue entry =
+      release.entry(relative + ".zip", archiveSha256, i64(archived.size()), published, maintainer.name, relative + ".sig");
+    index.find("releases")->push(entry);
+    registryWriteFile(indexPath, json::writeJsonPretty(index) + "\n");
+    if (!known)
+    {
+      owners.name = release.name;
+      owners.owners.push_back(maintainer.name);
+      owners.maintainers.push_back(maintainer.name);
+      registryWriteFile(this.accounts + "/names/" + release.name + ".json", json::writeJsonPretty(owners.json()) + "\n");
+    }
+    json::JsonValue logged = json::JsonValue::object();
+    logged.set("time", published);
+    logged.set("action", "publish");
+    logged.set("name", release.name);
+    logged.set("version", release.version);
+    logged.set("revision", release.revision);
+    logged.set("tree", release.tree);
+    logged.set("publisher", maintainer.name);
+    registryAppendLine(this.store + "/log/" + std::StringView(published).substr(0, 7) + ".jsonl", registryOneLine(logged));
+    return std::toString("published ", release.shown(), " (", release.tree, ") by ", maintainer.name,
+                         known ? "" : ", who owns the name now");
+  }
+
+  // A release comes after every one of its library's (kpp publish's rule), and a revision keeps every option of its
+  // version's last revision, of the same type, unless kpp publish --breaking says a kpp language change forced it.
+  void checkOrder(const RegistryRelease& release, const json::JsonValue& releases) const
+  {
+    const json::JsonValue* previous = nullptr;
+    for (i32 i = 0; i < releases.size(); ++i)
+    {
+      const json::JsonValue& r = releases[i];
+      std::Vector<u64> numbers;
+      registryVersion(r["version"].asString(), 3, numbers);
+      i64 revision = r["revision"].asInteger();
+      std::String shown = std::toString(r["version"].asString(), "#", revision);
+      if (!registryBefore(numbers, revision, release.numbers, release.revision))
+      {
+        bool older = registryBefore(release.numbers, release.revision, numbers, revision);
+        throw RegistryError(409, std::toString("kpp.net has ", release.name, " ", shown, ", and a release comes after the last ",
+                                               "one: ", release.version, "#", release.revision,
+                                               older ? " is older" : " is published",
+                                               " (a new revision is revision(N) in build.kpp, a new version its version)"));
+      }
+      if (numbers == release.numbers)
+        previous = &r;
+    }
+    if (!previous || release.breaking())
+      return;
+    std::String broken;
+    const json::JsonValue& before = (*previous)["options"];
+    const json::JsonValue* now = release.fields.find("options");
+    for (i32 i = 0; i < before.size(); ++i)
+    {
+      std::String name = before[i]["name"].asString();
+      const json::JsonValue* same = nullptr;
+      for (i32 k = 0; now && k < now->size(); ++k)
+        if ((*now)[k]["name"].asString() == name)
+          same = &(*now)[k];
+      if (!same)
+        broken << (broken.empty() ? "" : "; ") << "the option " << name << " is gone";
+      else if ((*same)["type"].asString() != before[i]["type"].asString())
+        broken << (broken.empty() ? "" : "; ") << "the option " << name << " was " << before[i]["type"].asString() << " and is "
+               << (*same)["type"].asString();
+    }
+    if (!broken.empty())
+    {
+      i64 revision = (*previous)["revision"].asInteger();
+      throw RegistryError(409, std::toString(release.shown(), " takes away what its revision ", revision, " has: ", broken,
+                                             ". A revision adds and does not break; kpp publish --breaking publishes it ",
+                                             "when a kpp language change forced it"));
+    }
+  }
+
+  // The maintainer one of whose keys this is.
+  bool maintainerOf(const SshKey& key, RegistryMaintainer& out) const
+  {
+    std::filesystem::path directory(this.accounts + "/maintainers");
+    if (!std::filesystem::is_directory(directory))
+      return false;
+    for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(directory))
+    {
+      std::String name = entry.path().filename().string();
+      if (!name.endsWith(".json"))
+        continue;
+      RegistryMaintainer m = RegistryMaintainer::read(json::parseJson(registryReadFile(entry.path().string())));
+      if (m.hasKey(key))
+      {
+        out = m;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool readMaintainer(std::StringView name, RegistryMaintainer& out) const
+  {
+    std::String path = std::toString(this.accounts, "/maintainers/", name, ".json");
+    if (!registryIsFile(path))
+      return false;
+    out = RegistryMaintainer::read(json::parseJson(registryReadFile(path)));
+    return true;
+  }
+
+  void writeMaintainer(const RegistryMaintainer& m) const
+  {
+    registryWriteFile(std::toString(this.accounts, "/maintainers/", m.name, ".json"), json::writeJsonPretty(m.json()) + "\n");
+  }
+
+  bool readOwners(std::StringView library, RegistryOwners& out) const
+  {
+    std::String path = std::toString(this.accounts, "/names/", library, ".json");
+    if (!registryIsFile(path))
+      return false;
+    out = RegistryOwners::read(json::parseJson(registryReadFile(path)));
+    return true;
+  }
+
+  std::String store = "/home/public/registry";                     // the store, which https://kpp.net/registry/ serves
+  std::String accounts = "/home/protected/registry";               // maintainers/, names/, the lock: for scripts, not the web
+  std::String archivesUrl = "https://kpp.net/registry/archives/";  // config.json's archives
+  std::String publishUrl = "https://kpp.net/registry.cgi/publish"; // config.json's publish, where kpp publish sends releases
+  std::String now;           // the time of a publish, 2026-12-07T14:02:38Z; empty: the clock's
+  u64 limit = u64(64) << 20; // the most a release's files hold, as kpp publish's
+};
+
+// The store's .htaccess (layout.md's): no listings; archives never change, the index and the log do.
+const char* REGISTRY_HTACCESS = "Options -Indexes\n"
+                                "<If \"%{REQUEST_URI} =~ m#^/registry/(archives|mirror|kpp/releases)/#\">\n"
+                                "  Header set Cache-Control \"public, max-age=31536000, immutable\"\n"
+                                "</If>\n"
+                                "<If \"%{REQUEST_URI} =~ m#^/registry/(index/|log/|kpp/latest\\.json)#\">\n"
+                                "  Header set Cache-Control \"public, max-age=60\"\n"
+                                "</If>\n";
+
+// The part of that name, or nullptr.
+const http::HttpPart* registryPart(const std::Vector<http::HttpPart>& parts, std::StringView name)
+{
+  for (const http::HttpPart& p : parts)
+    if (p.name == name)
+      return &p;
+  return nullptr;
+}

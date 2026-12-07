@@ -1,0 +1,13 @@
+// greet: the registry's test library (../README.md); make.sh writes VERSION, REVISION and OPTION.
+void build(Project& project)
+{
+  Library& greet = project.library("greet");
+  greet.version = "VERSION";
+  greet.revision = REVISION;
+  greet.license = "Apache-2.0 WITH LLVM-exception";
+  greet.summary = "Says hello: the registry's test library";
+  greet.thisReference = true;
+  greet.root("src");
+  greet.test("tests");
+  // OPTION
+}
