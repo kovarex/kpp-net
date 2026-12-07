@@ -114,8 +114,10 @@ ruleset; the merge button is left alone by convention.
 ## 7. The library registry (kovarex)
 `registry.cgi` takes the releases that `kpp publish` sends and writes them into the store, which
 https://kpp.net/registry/ serves as static files ([registry/README.md](registry/README.md)). This
-step needs step 1's checks (SSH works, CGI runs) and, on PC-PRACOVNA, a kpp that publishes over
-HTTPS: `kpp --help` shows `kpp publish (--registry URL | --store DIR)`.
+step needs step 1's checks (SSH works, CGI runs), https://kpp.net served over TLS (NFS manages a
+site's TLS by itself since 2024; otherwise the site panel's "Enable Automatic TLS"), and, on
+PC-PRACOVNA, a kpp that publishes over HTTPS: `kpp --help` shows
+`kpp publish (--registry URL | --store DIR)`.
 
 1. **Build it** on PC-PRACOVNA, in a clone of this repository (`C:\kpp-net`, as in step 6):
    ```
