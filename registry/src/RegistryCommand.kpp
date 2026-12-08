@@ -26,6 +26,12 @@ i32 main(i32 argc, char** argv)
     // A body larger than a release's files and their zip could be is refused before it is read.
     if (const char* length = std::getenv("CONTENT_LENGTH"); length && registryTooLong(length, 2 * registry.limit))
     {
+      // The body is read to its end and dropped first: Apache's mod_cgid loses an answer written before the program read
+      // what it was sent (AH02651, then an empty reply), and it reads the whole body from the client anyway.
+      char buffer[65536];
+      usize n = 1;
+      while (n > 0)
+        n = fread(buffer, 1, 65536, stdin);
       http::HttpResponse refused;
       refused.status = 413;
       refused.setHeader("Content-Type", "text/plain; charset=utf-8");
@@ -64,7 +70,8 @@ bool registryTooLong(std::StringView length, u64 most)
 
 // The admin's commands: `init` sets the store and the accounts up; `maintainer NAME --email EMAIL [--key "ssh-ed25519
 // AAAA..."] [--admin]` adds a maintainer, or a key to one (a maintainer without a key signs in with a code to their
-// email, and kpp login adds the computer's); `show NAME` shows a maintainer, or who maintains a library.
+// email, and kpp login adds the computer's); `show NAME` shows a maintainer, or who maintains a library; `pending` lists
+// the releases that wait, `approve NAME` and `refuse NAME` decide a new library's name.
 i32 registryCommand(Registry& registry, const std::Vector<std::String>& args)
 {
   if (args.size() == 1 && args[0] == "init")
@@ -133,6 +140,21 @@ i32 registryCommand(Registry& registry, const std::Vector<std::String>& args)
       std::println("no maintainer or library ", args[1]);
     return found ? 0 : 1;
   }
+  if (args.size() == 1 && args[0] == "pending")
+  {
+    std::Vector<RegistryPending> all = RegistryPublishing(registry).all();
+    if (all.empty())
+      std::println("no release waits");
+    for (const RegistryPending& p : all)
+      std::println(p.shown(), " by ", p.publisher, ", sent ", p.sent, ": ", p.state().empty() ? std::String("confirmed") : p.state());
+    return 0;
+  }
+  if (args.size() == 2 && (args[0] == "approve" || args[0] == "refuse"))
+  {
+    RegistryPublishing publishing(registry);
+    std::println(args[0] == "approve" ? publishing.approve(args[1], "the admin") : publishing.refuse(args[1], "the admin"));
+    return 0;
+  }
   return registryUsage();
 }
 
@@ -141,6 +163,8 @@ i32 registryUsage()
   fprintf(stderr, "usage: registry.cgi init\n"
                   "       registry.cgi maintainer NAME --email EMAIL [--key \"ssh-ed25519 AAAA...\"] [--admin]\n"
                   "       registry.cgi show NAME\n"
+                  "       registry.cgi pending\n"
+                  "       registry.cgi approve NAME | refuse NAME\n"
                   "  (under a web server it answers requests; KPP_REGISTRY_STORE and KPP_REGISTRY_ACCOUNTS name its\n"
                   "  directories, KPP_REGISTRY_SENDMAIL and KPP_REGISTRY_MAIL_FROM how codes are mailed)\n");
   return 2;
