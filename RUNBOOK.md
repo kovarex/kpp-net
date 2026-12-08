@@ -180,8 +180,8 @@ app").
      there is none), since kpp publish signs with `~/.ssh/id_ed25519` (or `--key FILE`). For another
      computer you publish from,
      `/home/public/registry.cgi maintainer kovarex --key "<its public key>"` adds its key. Your email
-     stays in the accounts, which are not served. `--admin` marks kpp.net's admin, whom yanks and
-     owner changes will need; nothing checks it yet.
+     stays in the accounts, which are not served. `--admin` marks kpp.net's admin, who approves a new
+     library's name (step 7.7), and whom yanks and owner changes will need.
 4. **Check what the web serves**:
    - https://kpp.net/registry.cgi says "kpp.net's registry: kpp publish sends ...".
    - `curl -sI https://kpp.net/registry/index/config.json` answers 200 with
@@ -203,12 +203,14 @@ app").
    git checkout master
    ```
    kpp publish builds the library and runs its tests before it signs and sends anything (a failure
-   there sends nothing: tell the coordinator). The two end with
-   `kpp: https://kpp.net/registry/: published zlib 1.3.2#1 (sha256-tree:00aefe13...) by kovarex, who owns the name now`
-   and `... published minizip 2021.5.26#1 (sha256-tree:ce2317df...) by kovarex, who owns the name now`;
-   minizip's zlib comes from kpp.net. https://kpp.net/registry/index/zlib.json then lists the
-   release, and the month's log (https://kpp.net/registry/log/YYYY-MM.jsonl) has a line for each.
-   Tell the coordinator when both are published.
+   there sends nothing: tell the coordinator). Each ends with
+   `kpp: https://kpp.net/registry/: kpp.net keeps zlib 1.3.2#1 (sha256-tree:00aefe13...) back until kovarex confirms it ...`:
+   kpp.net mails you a code for it, and the page the mail links to
+   (https://kpp.net/registry.cgi/account/confirm?name=zlib) publishes it with the code:
+   `published zlib 1.3.2#1 (sha256-tree:00aefe13...) by kovarex, who owns the name now`. Confirm
+   zlib before you publish minizip, whose zlib comes from kpp.net. https://kpp.net/registry/index/zlib.json
+   then lists the release, and the month's log (https://kpp.net/registry/log/YYYY-MM.jsonl) has a
+   line for each. Tell the coordinator when both are published.
 6. **The accounts' mail.** registry.cgi mails sign-in codes from `registry@kpp.net` through NFS's
    `/usr/bin/sendmail`, the one way a site's mail goes out
    ([NFS's FAQ](https://faq.nearlyfreespeech.net/section/email/sendemail#sendemail)). So that they
@@ -220,6 +222,12 @@ app").
    `include:nearlyfreespeech.net`). Then sign in at https://kpp.net/registry.cgi/account with your
    email: the code comes from registry@kpp.net, and the page lists your keys. Bounces go to
    registry@kpp.net, so an alias of it at your mail's host shows them.
+7. **New names, from then on.** A maintainer's release waits until the code kpp.net mails them
+   confirms it, and a library's first release by a maintainer who is no admin also waits for an
+   admin to approve its name. kpp.net mails you when one does, once its publisher confirmed it.
+   Approve or refuse it on https://kpp.net/registry.cgi/account (signed in), or over SSH, in
+   `/home/public`: `./registry.cgi pending` lists what waits, `./registry.cgi approve NAME` publishes
+   it, `./registry.cgi refuse NAME` removes it; either way its publisher is mailed.
 
 ## 8. CI's access to kpp.net (kovarex)
 kpp's CI writes kpp's packages to `registry/kpp/` with kpp's

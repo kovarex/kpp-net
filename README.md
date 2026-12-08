@@ -41,7 +41,7 @@ The design, with what NFS offers, is in
 | [git/post-receive](git/post-receive) | the hook on kpp.net that pushes every update to GitHub (if NFS allows outbound connections) |
 | [backup/pull-backup.ps1](backup/pull-backup.ps1) | the daily pull of kpp.net's repositories and registry files to PC-PRACOVNA (NFS allows automated SSH for one backup a day) |
 | [site/](site/README.md) | kppsite, the site generator in kpp: kpp's readme as the front page, docs and library pages as static files (stage 1) |
-| [registry/](registry/README.md) | `registry.cgi`, the registry's service in kpp: maintainers' signed releases checked and written into the store (stage 2), kpp.net's accounts, and the admin's commands |
+| [registry/](registry/README.md) | `registry.cgi`, the registry's service in kpp: maintainers' signed releases checked, confirmed with the code mailed to their publisher (a new name approved by an admin) and written into the store (stage 2); the accounts; and the admin's commands |
 | [forum/](forum/README.md) | `forum.cgi`, kpp.net's forum in kpp: boards, topics and posts in Markdown, moderators, mails to followers, in MariaDB; kpp.net's accounts sign in |
 | [registry/tree_hash.py](registry/tree_hash.py) | a copy of kpp's reference tree hash, with which the backup checks every archive; CI fails when it is not kpp's |
 

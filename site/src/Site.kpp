@@ -307,9 +307,11 @@ struct Site
     {
       const json::JsonValue& r = releases[i];
       const json::JsonValue* yanked = r.find("yanked");
+      // kpp publish writes "kpp": null for a library that names no minimum kpp (build.kpp's minimumKpp).
+      const json::JsonValue* kpp = r.find("kpp");
       rows << siteReleaseRow.render({{"version", r["version"].asString()},
                                      {"published", r["published"].asString()},
-                                     {"kpp", r["kpp"].asString()},
+                                     {"kpp", kpp && !kpp->isNull() ? kpp->asString() : std::String("any")},
                                      {"archive", this.options.registryUrl + r["archive"].asString()},
                                      {"tree", r["tree"].asString()},
                                      {"yanked", yanked && !yanked->isNull() ? yanked->asString() : std::String()}});

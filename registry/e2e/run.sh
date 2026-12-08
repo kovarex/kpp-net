@@ -3,7 +3,9 @@
 # "The admin's commands"): registry.cgi in public/, the store in public/registry/ (the web serves it), the accounts in
 # protected/registry/ (scripts reach it, the web does not), the CGI run as the web server's user and the admin's
 # commands as another user in that user's group. kpp publish sends the zlib and minizip ports to it over https, signed
-# by maintainers the admin added; a program builds from the registry, kpp downloading the releases, moves to a new
+# by maintainers the admin added, and each waits until the code mailed to its publisher confirms it (kpp publish's
+# request, or the page the mail links to); minizip, a new name of a maintainer who is no admin, also waits for the
+# admin's `registry.cgi approve`. A program builds from the registry, kpp downloading the releases, moves to a new
 # release with kpp update, and builds again from kpp's cache with the server stopped. The accounts: a code mailed by a
 # stand-in sendmail signs in on the account pages, and kpp login's two requests add a computer's key.
 #
@@ -14,7 +16,7 @@
 #   PORT (8443); KEEP=1 keeps the work directory.
 set -eu
 if [ $# -ne 3 ]; then
-  sed -n '9,13p' "$0" >&2
+  sed -n '12,16p' "$0" >&2
   exit 2
 fi
 kpp=$(realpath "$1")
@@ -86,11 +88,34 @@ locks()
     fail "$1 takes no $2 $3 from $url/registry/: $(cat "$1")"
 }
 
-# as_admin COMMAND...: COMMAND as the admin, with registry.cgi's directories and URLs (on kpp.net, its defaults).
+# as_admin COMMAND...: COMMAND as the admin, with registry.cgi's directories, URLs and sendmail (on kpp.net, its
+# defaults).
 as_admin()
 {
   runuser -u "$admin" -- env KPP_REGISTRY_STORE="$home/public/registry" KPP_REGISTRY_ACCOUNTS="$home/protected/registry" \
-    KPP_REGISTRY_ARCHIVES_URL="$url/registry/archives/" KPP_REGISTRY_PUBLISH_URL="$url/registry.cgi/publish" "$@"
+    KPP_REGISTRY_ARCHIVES_URL="$url/registry/archives/" KPP_REGISTRY_PUBLISH_URL="$url/registry.cgi/publish" \
+    KPP_REGISTRY_SITE="$url" KPP_REGISTRY_SENDMAIL="$work/sendmail" "$@"
+}
+
+# lastmail: the newest mail the stand-in sendmail kept.
+lastmail()
+{
+  echo "$work/mail/$(ls "$work/mail" | sort -n | tail -n 1)"
+}
+
+# codeof FILE: the code of a mail kpp.net sent for a release (Subject: kpp.net code for NAME V#R: 1234 5678).
+codeof()
+{
+  sed -n 's/^Subject: kpp\.net code for .*: \([0-9]\{4\}\) \([0-9]\{4\}\)$/\1\2/p' "$1"
+}
+
+# confirm NAME: kpp publish's second request, the code of the last mail for the release of NAME that waits; the
+# answer in $work/body.
+confirm()
+{
+  code=$(codeof "$(lastmail)")
+  [ -n "$code" ] || fail "the last mail has no release's code: $(cat "$(lastmail)")"
+  get 200 registry.cgi/publish/confirm --data-urlencode "name=$1" --data-urlencode "code=$code"
 }
 
 # publish DIRECTORY KEY: kpp publish there with that key; its output in $work/out, its exit code the function's.
@@ -147,6 +172,7 @@ step "Apache on $url"
 # arguments on its first line.
 mkdir "$work/mail"
 chown "$web:$web" "$work/mail"
+chmod 775 "$work/mail" # (the admin's commands mail too)
 cat >"$work/sendmail" <<'EOF2'
 #!/bin/sh
 mail=$(dirname "$0")/mail
@@ -230,8 +256,22 @@ rm -f "$work/minizip/build.lock" # (it names the zlib release the port was teste
 zr=$(revision "$work/zlib" zlib)
 mr=$(revision "$work/minizip" minizip)
 publish "$work/zlib" alice || fail "kpp publish of zlib: $(cat "$work/out")"
-has "kpp: $url/registry/: published zlib 1.3.2#$zr (sha256-tree:" "$work/out"
-has "by alice, who owns the name now" "$work/out"
+has "kpp: $url/registry/: kpp.net keeps zlib 1.3.2#$zr (sha256-tree:" "$work/out"
+has "back until alice confirms it with the code kpp.net mailed to alice's address: type it on $url/registry.cgi/account/confirm?name=zlib within 7 days" "$work/out"
+get 404 registry/index/zlib.json # (kept back)
+mail=$(lastmail)
+has "To: alice@example.invalid" "$mail"
+has "Subject: kpp.net code for zlib 1.3.2#$zr: " "$mail"
+for file in pending.json release.json release.zip release.sig release.manifest; do
+  [ "$(stat -c %U:%G:%a "$home/protected/registry/pending/zlib/$file")" = "$web:$web:664" ] ||
+    fail "pending/zlib/$file is $(stat -c %U:%G:%a "$home/protected/registry/pending/zlib/$file"), not $web:$web:664"
+done
+get 403 registry.cgi/publish/confirm --data-urlencode name=zlib --data-urlencode code=0000000
+has "that is not the code kpp.net mailed for zlib 1.3.2#$zr" "$work/body"
+confirm zlib
+has "published zlib 1.3.2#$zr (sha256-tree:" "$work/body"
+has "by alice, who owns the name now" "$work/body"
+[ ! -e "$home/protected/registry/pending/zlib" ] || fail "pending/zlib is still there"
 get 200 registry/index/zlib.json
 cp "$work/body" "$work/zlib.json"
 archive=$(python3 -I -c 'import json, sys
@@ -263,10 +303,39 @@ publish "$work/zlib" carol && fail "carol published zlib"
 has "refused zlib 1.3.2#$((zr + 1)) (HTTP 403): the key SHA256:" "$work/out"
 has "is no maintainer's on kpp.net" "$work/out"
 
-step "alice publishes minizip, which takes zlib from the registry"
-publish "$work/minizip" alice || fail "kpp publish of minizip: $(cat "$work/out")"
-has "published minizip 2021.5.26#$mr (sha256-tree:" "$work/out"
+step "bob publishes minizip, which takes zlib from the registry: a new name, which the admin approves"
+publish "$work/minizip" bob || fail "kpp publish of minizip: $(cat "$work/out")"
+has "kpp.net keeps minizip 2021.5.26#$mr (sha256-tree:" "$work/out"
+has "; minizip is a new name, which an admin approves too" "$work/out"
 locks "$work/minizip/build.lock" zlib "1.3.2#$zr"
+confirm minizip
+has "minizip 2021.5.26#$mr waits for an admin of kpp.net to approve the new name minizip" "$work/body"
+get 404 registry/index/minizip.json
+mail=$(lastmail)
+has "To: alice@example.invalid" "$mail"
+has "Subject: kpp.net: approve the new name minizip?" "$mail"
+as_admin "$home/public/registry.cgi" pending >"$work/out"
+has "minizip 2021.5.26#$mr by bob, sent " "$work/out"
+has ": waits for an admin's approval of the new name minizip" "$work/out"
+as_admin "$home/public/registry.cgi" approve minizip >"$work/out"
+has "approved the name minizip; published minizip 2021.5.26#$mr (sha256-tree:" "$work/out"
+has "by bob, who owns the name now" "$work/out"
+get 200 registry/index/minizip.json
+has '"publisher": "bob"' "$work/body"
+mail=$(lastmail)
+has "To: bob@example.invalid" "$mail"
+has "Subject: minizip 2021.5.26#$mr is published on kpp.net" "$mail"
+# What the admin's command wrote, registry.cgi goes on writing: the web server's group, group-writable.
+archive=$(python3 -I -c 'import json, sys
+print(json.load(open(sys.argv[1]))["releases"][-1]["archive"])' "$home/public/registry/index/minizip.json")
+for file in index/minizip.json "$archive"; do
+  [ "$(stat -c %U:%G:%a "$home/public/registry/$file")" = "$admin:$web:664" ] ||
+    fail "$file is $(stat -c %U:%G:%a "$home/public/registry/$file"), not $admin:$web:664"
+done
+[ "$(stat -c %G:%a "$(dirname "$home/public/registry/$archive")")" = "$web:775" ] ||
+  fail "$(dirname "$archive") is $(stat -c %U:%G:%a "$(dirname "$home/public/registry/$archive")"), not $web:775"
+[ "$(stat -c %U:%G:%a "$home/protected/registry/names/minizip.json")" = "$admin:$web:664" ] ||
+  fail "names/minizip.json is $(stat -c %U:%G:%a "$home/protected/registry/names/minizip.json"), not $admin:$web:664"
 
 step "accounts: alice signs in on the site with a code from her mail"
 get 200 registry.cgi/account
@@ -275,7 +344,7 @@ back="/registry/index/zlib.json?from=e2e"
 get 200 registry.cgi/account/code -H "Origin: $url" --data-urlencode email=Alice@example.invalid \
   --data-urlencode "return=$back"
 has "kpp.net sent a code to <strong>alice@example.invalid</strong>" "$work/body"
-mail="$work/mail/0.txt"
+mail=$(lastmail)
 [ -f "$mail" ] || fail "no mail in $work/mail"
 has "arguments: -t -i -f registry@kpp.net" "$mail"
 has "To: alice@example.invalid" "$mail"
@@ -295,7 +364,6 @@ get 200 registry.cgi/account -b "$work/cookies"
 has "<h1>alice</h1>" "$work/body"
 has "<code>$(ssh-keygen -lf "$work/keys/alice.pub" | cut -d' ' -f2)</code>" "$work/body"
 has ">zlib</a> (owner)" "$work/body"
-has ">minizip</a> (owner)" "$work/body"
 form=$(sed -n 's/.*name="form" value="\([0-9a-f]\{64\}\)".*/\1/p' "$work/body" | head -n 1)
 [ -n "$form" ] || fail "the account page has no form token"
 for file in "$home/protected/registry/sessions/"*.json "$home/protected/registry/codes/"*.json; do
@@ -311,7 +379,7 @@ step "accounts: kpp login's requests make dave's account with his computer's key
 ssh-keygen -q -t ed25519 -N "" -C dave -f "$work/keys/dave"
 get 200 registry.cgi/login/code --data-urlencode email=dave@example.invalid
 has "kpp.net sent a code to dave@example.invalid" "$work/body"
-code=$(sed -n 's/^Subject: kpp\.net code: \([0-9]\{4\}\) \([0-9]\{4\}\)$/\1\2/p' "$work/mail/1.txt")
+code=$(sed -n 's/^Subject: kpp\.net code: \([0-9]\{4\}\) \([0-9]\{4\}\)$/\1\2/p' "$(lastmail)")
 get 404 registry.cgi/login/key --data-urlencode email=dave@example.invalid --data-urlencode "code=$code" \
   --data-urlencode "key=$(cat "$work/keys/dave.pub")" --data-urlencode computer=e2e
 has "no account has dave@example.invalid yet" "$work/body"
@@ -332,10 +400,16 @@ locks "$work/app/build.lock" zlib "1.3.2#$zr"
 has "read back the same" "$work/out"
 cat "$work/out"
 
-step "alice publishes zlib's next revision, and kpp update moves the program to it"
+step "alice publishes zlib's next revision, confirms it on the page her mail links to, and kpp update moves the program to it"
 publish "$work/zlib" alice || fail "kpp publish of zlib's next revision: $(cat "$work/out")"
-has "published zlib 1.3.2#$((zr + 1)) (sha256-tree:" "$work/out"
-has "by alice" "$work/out"
+has "kpp.net keeps zlib 1.3.2#$((zr + 1)) (sha256-tree:" "$work/out"
+code=$(codeof "$(lastmail)")
+get 200 "registry.cgi/account/confirm?name=zlib"
+has "<h1>Publish zlib 1.3.2#$((zr + 1))?</h1>" "$work/body"
+get 200 registry.cgi/account/confirm -H "Origin: $url" --data-urlencode name=zlib --data-urlencode "code=$code"
+has "<h1>Published</h1>" "$work/body"
+has "published zlib 1.3.2#$((zr + 1)) (sha256-tree:" "$work/body"
+has "by alice" "$work/body"
 (cd "$work/app" && KPP_LIBRARY_CACHE="$work/cache" "$kpp" update) >"$work/out" 2>&1 || fail "kpp update: $(cat "$work/out")"
 locks "$work/app/build.lock" zlib "1.3.2#$((zr + 1))"
 (cd "$work/app" && KPP_LIBRARY_CACHE="$work/cache" "$kpp" --no-server) >"$work/out" 2>&1 ||

@@ -271,3 +271,11 @@ bool registryUtf8(std::StringView text)
   }
   return true;
 }
+
+// A time the registry writes (2026-12-08T00:10:00Z) as a page shows it: 2026-12-08 00:10 UTC.
+std::String registryShownTime(std::StringView time)
+{
+  if (time.size() < 16)
+    return std::String(time);
+  return std::toString(time.substr(0, 10), " ", time.substr(11, 5), " UTC");
+}
