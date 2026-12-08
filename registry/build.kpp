@@ -5,6 +5,6 @@ void build(Project& project)
   project.minimumKpp = "0.2.2205";
   Executable& registry = project.executable("registry", {"src"});
   registry.argument("--this-reference"); // `this` is the object, written `this.x` and `&this` (kpp's design.md 23d)
-  for (std::StringView name : {"json", "http", "url", "sha256", "base64"})
+  for (std::StringView name : {"json", "http", "url", "sha256", "base64", "html"})
     registry.use(name);
 }

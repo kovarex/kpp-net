@@ -1,0 +1,35 @@
+// A mail kpp.net sends (a sign-in code): to one address registryEmail takes, an ASCII subject, plain UTF-8 text.
+struct RegistryMail
+{
+  // The message as sendmail -t reads it: the headers, an empty line, the text; from is the sender's address.
+  std::String message(std::StringView from, std::StringView date) const
+  {
+    return std::toString("From: kpp.net <", from, ">\nTo: ", this.to, "\nSubject: ", this.subject, "\nDate: ", date,
+                         "\nMIME-Version: 1.0\nContent-Type: text/plain; charset=utf-8\nContent-Transfer-Encoding: 8bit\n",
+                         "Auto-Submitted: auto-generated\n\n", this.text);
+  }
+
+  std::String to;
+  std::String subject;
+  std::String text;
+};
+
+// The mail handed to `sendmail -t -i -f from`: on NearlyFreeSpeech.NET, /usr/bin/sendmail is the one way a site's mail
+// goes out (its FAQ, "How do I send email from my dynamic site hosted here?"). Both words are registryPlainWord's.
+void registrySendmail(std::StringView sendmail, std::StringView from, const RegistryMail& mail)
+{
+  if constexpr (config::platform == Platform::Windows)
+    throw RegistryError(500, "registry.cgi sends mail with sendmail, which Windows has not");
+  else
+  {
+    std::String command = std::toString(sendmail, " -t -i -f ", from);
+    FILE* pipe = popen(command.c_str(), "w");
+    if (!pipe)
+      throw RegistryError(500, std::toString("cannot run ", sendmail, " to send a mail"));
+    std::String message = mail.message(from, registryUtcNow("%a, %d %b %Y %H:%M:%S +0000"));
+    bool written = fwrite(message.data(), 1, message.size(), pipe) == usize(message.size());
+    int status = pclose(pipe);
+    if (!written || status != 0)
+      throw RegistryError(500, std::toString(sendmail, " did not take the mail to ", mail.to, " (status ", status, ")"));
+  }
+}

@@ -26,14 +26,15 @@ The design is in kpp's
      ```
 2. **The library registry**: step 7 below. kpp's deploy script fetched once, registry.cgi installed
    with it from kpp-net's latest release, its two directories set up, you added as its admin with
-   your key, then zlib's and minizip's first releases published with that key. Publishing needs kpp
-   0.2.2260 or later, which publishes over HTTPS (`kpp --help` shows
-   `kpp publish (--registry URL | --store DIR)`).
+   your key, then zlib's and minizip's first releases published with that key, and kpp.net's SPF
+   record for the accounts' mail. Publishing needs kpp 0.2.2260 or later, which publishes over HTTPS
+   (`kpp --help` shows `kpp publish (--registry URL | --store DIR)`).
 3. **CI's key for publishing**: step 8 below. It sets the secret `KPP_NET_SSH_KEY` and the
    variables `KPP_NET_SSH` (`kpp_kovarex@ssh.<host>.nearlyfreespeech.net`) and
    `KPP_NET_KNOWN_HOSTS`. CI publishes kpp's packages and the SDL3 mirror from then on.
-4. **The first static upload**, once G's site generator produces pages. It goes to
-   `/home/public/` over SSH (step 7 creates `registry/` beside it).
+4. **The site's pages** come with registry.cgi in kpp-net's release (kppsite's pages of kpp's
+   repository), so step 7's `sh /home/protected/kpp-deploy.sh` puts them into `/home/public/`, beside
+   `registry/`.
 
 Then steps 3 to 6 (repositories, mirror, the switch of pushes, backups), when the coordinator
 schedules them.
@@ -121,8 +122,9 @@ computer you publish from, kpp 0.2.2260 or later, which publishes over HTTPS (`k
 the version; `kpp --help` shows `kpp publish (--registry URL | --store DIR)`).
 
 Nothing is built on kpp.net: kpp does not run on FreeBSD, it only builds for it. kpp-net's CI builds
-registry.cgi for FreeBSD 14.3 from every master that passes, installs it in a FreeBSD VM with kpp's
-deploy script, and publishes it as the GitHub release `kpp-net-<run>` (`kpp-net-site.tar.gz`).
+registry.cgi for FreeBSD 14.3 from every master that passes, packs it with the site's pages (kppsite's,
+of kpp's repository at the release CI builds with), installs that in a FreeBSD VM with kpp's deploy
+script, and publishes it as the GitHub release `kpp-net-<run>` (`kpp-net-site.tar.gz`).
 kpp's [tools/deploy/kpp-deploy.sh](https://github.com/kovarex/kpp/blob/master/tools/deploy/kpp-deploy.sh),
 run by hand on kpp.net, installs it, as on gorating.com (kpp's docs/build.md, "Deploying a kpp web
 app").
@@ -162,7 +164,9 @@ app").
      you are in, and are group-writable, as
      [NFS's FAQ](https://faq.nearlyfreespeech.net/section/programming/writingfiles) has it for what
      the web server writes; registry.cgi writes with umask 002, so that what it writes stays yours to
-     change. `/home/public/registry` is the store,
+     change. NFS's storage gives a new file its maker's group, not its directory's, so registry.cgi
+     gives each directory and file it makes, `init`'s included, the group of the directory it is in.
+     `/home/public/registry` is the store,
      which the web serves; `/home/protected/registry` holds the accounts (the maintainers, who
      maintains each name, the lock), which the web does not serve.
    - `init` makes the store's `index/`, `archives/` and `log/`, its `index/config.json` (which names
@@ -203,6 +207,17 @@ app").
    minizip's zlib comes from kpp.net. https://kpp.net/registry/index/zlib.json then lists the
    release, and the month's log (https://kpp.net/registry/log/YYYY-MM.jsonl) has a line for each.
    Tell the coordinator when both are published.
+6. **The accounts' mail.** registry.cgi mails sign-in codes from `registry@kpp.net` through NFS's
+   `/usr/bin/sendmail`, the one way a site's mail goes out
+   ([NFS's FAQ](https://faq.nearlyfreespeech.net/section/email/sendemail#sendemail)). So that they
+   arrive, and not in spam folders, kpp.net's SPF record (its TXT record that starts with `v=spf1`,
+   where kpp.net's DNS is kept) names NFS's servers for mail from member sites: add
+   `include:sites.nearlyfreespeech.net` beside what your own mail's host has there, as in
+   `v=spf1 include:<your mail host's> include:sites.nearlyfreespeech.net ~all`
+   ([NFS's FAQ](https://faq.nearlyfreespeech.net/section/email/spfsender#spfsender); not
+   `include:nearlyfreespeech.net`). Then sign in at https://kpp.net/registry.cgi/account with your
+   email: the code comes from registry@kpp.net, and the page lists your keys. Bounces go to
+   registry@kpp.net, so an alias of it at your mail's host shows them.
 
 ## 8. CI's access to kpp.net (kovarex)
 kpp's CI writes kpp's packages to `registry/kpp/` with kpp's

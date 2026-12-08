@@ -46,7 +46,11 @@ Archive links point at `--registry-url` (https://kpp.net/registry/). The site's 
 under `libraries/`, apart from `registry/`, the store kpp downloads from. Without `--registry`
 every library shows as not published.
 
-**Not done here:** uploading (the RUNBOOK's rsync to NFS, by kovarex), dates (the standard library
+**On kpp.net:** CI runs kppsite over kpp's repository at the kpp release it builds with, without
+`--registry`, and packs the pages with registry.cgi into kpp.net's release, which kpp-deploy.sh
+installs (../RUNBOOK.md, step 7).
+
+**Not done here:** the pages of the libraries in kpp.net's store, dates (the standard library
 has no date formatting yet; it is asked of thread C), a page per release, rendered docs for
 libraries that are only in the registry (their README is in their archive).
 

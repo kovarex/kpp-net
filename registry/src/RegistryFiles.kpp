@@ -24,11 +24,12 @@ std::String registryReadFile(const std::String& path)
 
 bool registryIsFile(const std::String& path) { return std::filesystem::is_regular_file(std::filesystem::path(path)); }
 
-// The file written whole, its directories made first: into path.partial, then renamed over path.
+// The file written whole, its directories made first: into path.partial, given its directory's group, then renamed over
+// path.
 void registryWriteFile(const std::String& path, std::StringView content)
 {
   std::filesystem::path target(path);
-  std::filesystem::create_directories(target.parent_path());
+  registryMakeDirectories(target.parent_path());
   std::String partial = path + ".partial";
   FILE* file = fopen(partial.c_str(), "wb");
   if (!file)
@@ -36,16 +37,19 @@ void registryWriteFile(const std::String& path, std::StringView content)
   bool written = fwrite(content.data(), 1, content.size(), file) == usize(content.size());
   if (fclose(file) != 0 || !written)
     throw RegistryError(500, std::toString("cannot write ", partial));
+  registryTakeGroup(partial);
   std::ErrorCode ec;
   std::filesystem::rename(std::filesystem::path(partial), target, ec);
   if (ec)
     throw RegistryError(500, std::toString("cannot rename ", partial, " to ", path, ": ", ec.message()));
 }
 
-// A line added at the end of the file, in one write (the log, which is only ever added to).
+// A line added at the end of the file, in one write (the log, which is only ever added to); a new file is given its
+// directory's group. Its callers hold the accounts' lock, so no two make the file at once.
 void registryAppendLine(const std::String& path, std::StringView line)
 {
-  std::filesystem::create_directories(std::filesystem::path(path).parent_path());
+  registryMakeDirectories(std::filesystem::path(path).parent_path());
+  bool made = !registryIsFile(path);
   FILE* file = fopen(path.c_str(), "ab");
   if (!file)
     throw RegistryError(500, std::toString("cannot append to ", path));
@@ -53,6 +57,40 @@ void registryAppendLine(const std::String& path, std::StringView line)
   bool written = fwrite(text.data(), 1, text.size(), file) == usize(text.size());
   if (fclose(file) != 0 || !written)
     throw RegistryError(500, std::toString("cannot append to ", path));
+  if (made)
+    registryTakeGroup(path);
+}
+
+// The directory, and those above it, made where they are missing, each given the group of the directory it is in.
+void registryMakeDirectories(const std::filesystem::path& directory)
+{
+  std::ErrorCode ec;
+  if (directory.empty() || std::filesystem::is_directory(directory, ec))
+    return;
+  registryMakeDirectories(directory.parent_path());
+  if (std::filesystem::create_directory(directory, ec))
+    registryTakeGroup(directory.string());
+  else if (ec)
+    throw RegistryError(500, std::toString("cannot make ", directory.string(), ": ", ec.message()));
+}
+
+// What registry.cgi just made at path, given the group of the directory it is in, as FreeBSD's own file systems give
+// it. NFS's storage gives a new file its maker's group instead, so that what the admin's commands made, as the site's
+// user, stayed closed to registry.cgi, the web server's user, which writes in the same directories (README.md, "The
+// admin's commands"). Refused when the maker is not in that group.
+void registryTakeGroup(const std::String& path)
+{
+  if constexpr (config::platform != Platform::Windows)
+  {
+    std::String directory = std::filesystem::path(path).parent_path().string();
+    u32 wanted = 0;
+    u32 has = 0;
+    if (!registryGroupOf(directory, wanted) || !registryGroupOf(path, has))
+      throw RegistryError(500, std::toString("cannot read the group of ", path, " or of ", directory));
+    if (has != wanted && chown(path.c_str(), ~u32(0), wanted) != 0)
+      throw RegistryError(500, std::toString("cannot give ", path, " the group of ", directory, " (", wanted,
+                                             "), which its maker is not in"));
+  }
 }
 
 // The time now in UTC, as the store writes times: 2026-12-07T14:02:38Z, or with format's fields ("%Y-%m").

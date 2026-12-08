@@ -2,3 +2,29 @@ requires config::platform != Platform::Windows;
 // The C library's umask, which registry.cgi sets to 002 (README.md, "The admin's commands"): the web server's user writes
 // the store and the accounts, and the admin, in their group, can still change what it wrote.
 extern "C" std::posix::mode_t umask(std::posix::mode_t mask);
+
+// The system's cryptographically secure bytes, at most 256 a call (registryRandomBytes).
+extern "C" int getentropy(void* buffer, size_t length);
+
+// A program run by the shell with its standard input a pipe from this one, and its exit status (registrySendmail).
+extern "C" FILE* popen(const char* command, const char* mode);
+extern "C" int pclose(FILE* stream);
+
+// chown, which gives what registry.cgi makes the group of its directory (registryTakeGroup); a uid of ~0 keeps the owner.
+extern "C" int chown(const char* path, u32 owner, u32 group);
+
+// Where struct stat keeps st_gid, 32 bits: at byte 32 in glibc on x86-64 and in FreeBSD's (offsetof, with clang 19 and
+// FreeBSD 14.3's headers), 28 in glibc on arm64, 20 on macOS.
+const i32 REGISTRY_STAT_GID = config::platform == Platform::Mac ? 20
+                              : config::platform == Platform::Linux && config::arch == Arch::Arm64 ? 28
+                                                                                                   : 32;
+
+// The group of the file at path (stat's st_gid); false when stat fails.
+bool registryGroupOf(const std::String& path, u32& group)
+{
+  u64 buffer[32];
+  if (std::posix::stat(path.c_str(), (::stat*)buffer) != 0)
+    return false;
+  memcpy(&group, (const char*)buffer + REGISTRY_STAT_GID, 4);
+  return true;
+}

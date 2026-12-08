@@ -1,0 +1,93 @@
+// An email address kpp.net sends codes to: a local part of letters, digits and !#$%&'*+-/=?^_`{|}~ with dots only
+// between them, then @ and a domain of two or more labels of letters, digits and - (not at a label's ends), at most 254
+// characters: RFC 5321's addresses without quoted local parts and address literals. It holds no space, comma, quote,
+// angle bracket or line break, so it goes into a mail's To: header as it is.
+bool registryEmail(std::StringView text)
+{
+  u64 at = text.find('@');
+  if (text.size() > 254 || at == std::StringView::npos || at == 0 || at > 64)
+    return false;
+  std::StringView local = text.substr(0, at);
+  if (local[0] == '.' || local[local.size() - 1] == '.' || local.find("..") != std::StringView::npos)
+    return false;
+  for (char c : local)
+    if (!registryLetterOrDigit(c) && std::StringView("!#$%&'*+-/=?^_`{|}~.").find(c) == std::StringView::npos)
+      return false;
+  std::StringView domain = text.substr(at + 1);
+  u64 labels = 0;
+  u64 start = 0;
+  while (true)
+  {
+    u64 dot = domain.find('.', start);
+    u64 end = dot == std::StringView::npos ? domain.size() : dot;
+    std::StringView label = domain.substr(start, end - start);
+    if (label.empty() || label.size() > 63 || label[0] == '-' || label[label.size() - 1] == '-')
+      return false;
+    for (char c : label)
+      if (!registryLetterOrDigit(c) && c != '-')
+        return false;
+    ++labels;
+    if (dot == std::StringView::npos)
+      return labels >= 2;
+    start = dot + 1;
+  }
+}
+
+bool registryLetterOrDigit(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || registryDigit(c); }
+
+// A name no new account takes: the words a reader would take for kpp.net's own, or its admin's.
+bool registryReservedAccountName(std::StringView name)
+{
+  static const char* reserved[] = {"abuse",  "admin",    "administrator", "anonymous", "hostmaster", "kpp",      "kppnet",
+                                   "mail",   "nobody",   "postmaster",    "registry",  "root",       "security", "support",
+                                   "system", "webmaster", "wube",         "factorio",  "www"};
+  for (const char* word : reserved)
+    if (name == std::StringView(word))
+      return true;
+  return false;
+}
+
+// The digits of a code as someone typed it: spaces and dashes left out ("1234 5678", "1234-5678"); empty unless 8
+// digits remain.
+std::String registryCodeDigits(std::StringView typed)
+{
+  std::String digits;
+  for (char c : typed)
+  {
+    if (c == ' ' || c == '-')
+      continue;
+    if (!registryDigit(c))
+      return std::String();
+    digits << c;
+  }
+  return digits.size() == 8 ? digits : std::String();
+}
+
+// A code as a mail shows it: 1234 5678.
+std::String registryShownCode(std::StringView code) { return std::toString(code.substr(0, 4), " ", code.substr(4)); }
+
+// An address, a path or a word the admin gives registry.cgi (the sendmail program, the mail's sender) that goes onto
+// sendmail's command line: letters, digits and @ . _ + / - only, so the shell takes it as it is.
+bool registryPlainWord(std::StringView text)
+{
+  if (text.empty() || text.size() > 254)
+    return false;
+  for (char c : text)
+    if (!registryLetterOrDigit(c) && std::StringView("@._+/-").find(c) == std::StringView::npos)
+      return false;
+  return true;
+}
+
+// A page of kpp.net to go back to after signing in, as a path: one leading '/', not "//" or "/\" (another site, to a
+// browser), printable ASCII, at most 1000 bytes; "" for anything else.
+std::String registryLocalPath(std::StringView path)
+{
+  if (path.empty() || path.size() > 1000 || path[0] != '/')
+    return std::String();
+  if (path.size() > 1 && (path[1] == '/' || path[1] == '\\'))
+    return std::String();
+  for (char c : path)
+    if (c <= ' ' || c > '~')
+      return std::String();
+  return std::String(path);
+}

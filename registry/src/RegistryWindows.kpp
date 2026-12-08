@@ -1,0 +1,4 @@
+requires config::platform == Platform::Windows;
+// The C runtime's cryptographically secure numbers (RtlGenRandom's), 32 bits a call: registryRandomBytes on Windows,
+// where the registry's tests run too.
+extern "C" int rand_s(unsigned int* value);

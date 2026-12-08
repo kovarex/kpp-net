@@ -1,0 +1,34 @@
+// One of an account's keys (RegistryMaintainer): the key, the computer kpp login said it is on, and when it came.
+struct RegistryMaintainerKey
+{
+  // An entry of maintainers/NAME.json: an object, or the key's line alone, as the admin's keys were kept before kpp
+  // login.
+  static RegistryMaintainerKey read(const json::JsonValue& j)
+  {
+    RegistryMaintainerKey k;
+    if (j.isString())
+    {
+      k.key = j.asString();
+      return k;
+    }
+    k.key = j["key"].asString();
+    if (const json::JsonValue* computer = j.find("computer"))
+      k.computer = computer->asString();
+    if (const json::JsonValue* added = j.find("added"))
+      k.added = added->asString();
+    return k;
+  }
+
+  json::JsonValue json() const
+  {
+    json::JsonValue j = json::JsonValue::object();
+    j.set("key", this.key);
+    j.set("computer", this.computer);
+    j.set("added", this.added);
+    return j;
+  }
+
+  std::String key;      // "ssh-ed25519 AAAA...", as SshKey::line writes it
+  std::String computer; // the host's name, as kpp login sends it; empty for a key the admin added
+  std::String added;    // 2026-12-07T23:10:00Z; empty for a key added before keys kept it
+};
