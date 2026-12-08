@@ -29,6 +29,13 @@ It writes into `--out`:
 | `libraries/search.json` | the list as JSON (`name`, `version`, `summary`), for a search that needs more than the table |
 | `style.css`, `libraries/search.js` | the one stylesheet, and the table filter |
 
+**For kpp.net,** `--registry-cgi`: there the list of the libraries (`libraries/index.html`, `search.json`) and the
+page of each library in kpp.net's store are registry.cgi's, made from the store when they are asked for
+([../registry/README.md](../registry/README.md), "Library pages"). kppsite writes instead `libraries/kpp.json`, the
+repository's libraries, which come with kpp, for registry.cgi's list (`{"libraries": [{"name", "summary", "page"}]}`,
+the summary its README's first paragraph, the page relative to `libraries/`), and a page for each of them,
+`libraries/<name>.html`, that says it comes with kpp, then its README. `--registry-cgi` takes no `--registry`.
+
 **Links.** Markdown links between documents become links between their pages (`design.md#x` to
 `design.html#x`), and a link to the readme goes to the front page (`../readme.md#planned` to
 `../index.html#planned`). A link to a file that is not a page goes to its source on `--source-url`
@@ -46,19 +53,20 @@ Archive links point at `--registry-url` (https://kpp.net/registry/). The site's 
 under `libraries/`, apart from `registry/`, the store kpp downloads from. Without `--registry`
 every library shows as not published.
 
-**On kpp.net:** CI runs kppsite over kpp's repository at the kpp release it builds with, without
-`--registry`, and packs the pages with registry.cgi into kpp.net's release, which kpp-deploy.sh
-installs (../RUNBOOK.md, step 7).
+**On kpp.net:** CI runs kppsite over kpp's repository at the kpp release it builds with, with
+`--registry-cgi`, and packs the pages with registry.cgi and registry/public/ (the .htaccess that sends
+the library list and the store's libraries' pages to registry.cgi) into kpp.net's release, which
+kpp-deploy.sh installs (../RUNBOOK.md, step 7).
 
-**Not done here:** the pages of the libraries in kpp.net's store, dates (the standard library
-has no date formatting yet; it is asked of thread C), a page per release, rendered docs for
-libraries that are only in the registry (their README is in their archive).
+**Not done here:** dates (the standard library has no date formatting yet; it is asked of thread C),
+a page per release.
 
 ## Tests
 
-`kpp --test` in this directory: relative links, titles, summaries, the release table, and a whole run
+`kpp --test` in this directory: relative links, titles, summaries, the release table, a whole run
 over `fixture/repository` (a readme.md and a document that link to each other: the front page, its
-links, and the warning for a heading the readme does not have).
+links, and the warning for a heading the readme does not have), and a run with `--registry-cgi`
+(kpp.json, the pages of kpp's own libraries, no list).
 CI ([../.github/workflows/ci.yml](../.github/workflows/ci.yml)) also builds kppsite and runs it over
 kpp's repository with `fixture/registry` (two libraries, one release yanked) as the registry, and checks
 that it writes the fixture's pages, on Linux and on Windows; and it runs the tests on FreeBSD 14.3.

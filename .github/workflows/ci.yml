@@ -6,7 +6,7 @@
 # carries FreeBSD's sysroot, and run in a FreeBSD VM, and registry.cgi built for it; on Linux,
 # registry/e2e/run.sh, registry.cgi under Apache with the zlib and minizip ports published to it; and
 # registry/tree_hash.py compared with kpp's. registry.cgi for FreeBSD is packed with kppsite's pages of kpp's
-# repository as kpp.net's package (kpp-net-site.tar.gz), which the FreeBSD VM installs with kpp's
+# repository and registry/public/ as kpp.net's package (kpp-net-site.tar.gz), which the FreeBSD VM installs with kpp's
 # tools/deploy/kpp-deploy.sh; every push to master that passes publishes it as the GitHub release kpp-net-<run>,
 # which kpp-deploy.sh installs on kpp.net, run there by hand (deploy/kpp-deploy.conf, RUNBOOK.md step 7).
 # Nothing here connects to kpp.net.
@@ -113,12 +113,14 @@ jobs:
           test -f "$RUNNER_TEMP/site/libraries/thirdparty.html" || { echo "no page for the fixture registry's library"; exit 1; }
 
       # kpp.net's pages, which its package carries beside registry.cgi: kppsite over kpp's repository at the release's
-      # commit, with no registry (kpp.net's libraries are in its store, on kpp.net).
+      # commit, with --registry-cgi: the list of the libraries and the pages of those in kpp.net's store are
+      # registry.cgi's, made from the store on kpp.net, and kppsite writes kpp's own libraries for it, libraries/kpp.json.
       - name: kpp.net's pages
         working-directory: site
         run: |
-          ./build/debug/kppsite --out "$RUNNER_TEMP/pages" --repository ../kpp --commit "$(git -C ../kpp rev-parse --short=10 HEAD)"
+          ./build/debug/kppsite --out "$RUNNER_TEMP/pages" --repository ../kpp --commit "$(git -C ../kpp rev-parse --short=10 HEAD)" --registry-cgi
           test -f "$RUNNER_TEMP/pages/index.html" || { echo "kppsite wrote no index.html"; exit 1; }
+          test -f "$RUNNER_TEMP/pages/libraries/kpp.json" || { echo "kppsite wrote no libraries/kpp.json"; exit 1; }
 
       - uses: actions/upload-artifact@v4
         with:
@@ -253,13 +255,16 @@ jobs:
 
   # kpp.net's package, laid out as kpp's tools/deploy/kpp-deploy.sh installs it (deploy/kpp-deploy.conf):
   # public/registry.cgi, the FreeBSD program the windows job built, beside the site's pages the linux job wrote
-  # (index.html, style.css, docs/, libraries/); MANIFEST; BUILD.txt. The freebsd job installs it before the
+  # (index.html, style.css, docs/, libraries/) and registry/public/ (libraries/.htaccess, which sends the library list
+  # and the store's libraries' pages to registry.cgi); MANIFEST; BUILD.txt. The freebsd job installs it before the
   # release job makes a release of it.
   package:
     needs: [kpp, linux, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           name: registry-cgi-freebsd
@@ -284,6 +289,8 @@ jobs:
           # program.
           cp -R pages/. $p/public/
           test -f $p/public/index.html
+          cp -R registry/public/. $p/public/
+          test -f $p/public/libraries/.htaccess
           cp cgi/registry.cgi $p/public/registry.cgi && chmod 755 $p/public/registry.cgi
           {
             echo "app kpp-net"
