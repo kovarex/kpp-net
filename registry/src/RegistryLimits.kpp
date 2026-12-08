@@ -1,6 +1,8 @@
-// How many codes kpp.net sent in the last hour, in all and to each requester (the hex SHA-256 of their IP address),
-// which the accounts directory keeps in limits.json. NearlyFreeSpeech.NET's email bank refills one message a minute, so
-// kpp.net sends at most 60 codes an hour, and 10 to one requester, whatever addresses they name.
+// How many mails kpp.net sent in the last hour, in all and for each requester: the hex SHA-256 of an IP address for
+// sign-in codes, "publish NAME" for the codes of NAME's releases, "notices" for what it tells accounts. The accounts
+// directory keeps it in limits.json. NearlyFreeSpeech.NET's email bank refills one message a minute, so kpp.net sends
+// at most 60 mails an hour, 10 sign-in codes for one network address, whatever addresses it names, and 30 codes for
+// one account's releases.
 struct RegistryLimits
 {
   static RegistryLimits read(const json::JsonValue& j)

@@ -685,7 +685,7 @@ suite Releases
 suite Publishing
 {
   // A registry set up under the temporary directory, in a directory named after the test; empty, or with the
-  // maintainers named, each with their fixture key.
+  // maintainers named, each with their fixture key. Its mail stays in its outbox.
   Registry registryFor(std::StringView test, std::Vector<std::String> maintainers)
   {
     std::filesystem::path root =
@@ -696,6 +696,8 @@ suite Publishing
     registry.accounts = (root / std::filesystem::path("accounts")).string();
     registry.archivesUrl = "https://registry.test/registry/archives/";
     registry.publishUrl = "https://registry.test/registry.cgi/publish";
+    registry.site = "https://registry.test";
+    registry.keepMail = true;
     registry.init();
     for (const std::String& m : maintainers)
     {
@@ -750,6 +752,50 @@ suite Publishing
 
   json::JsonValue entryOf(i32 i) { return json::parseJson(registryReadFile("fixture/store/index/greet.json"))["releases"][i]; }
 
+  // The code of the last mail, which kpp.net sent for a release: its subject ends in it.
+  std::String codeOf(const Registry& registry)
+  {
+    require(!registry.outbox.empty());
+    std::StringView subject = registry.outbox.back().subject;
+    require(subject.startsWith("kpp.net code for "), subject);
+    return registryCodeDigits(subject.substr(subject.rfind(": ") + 2));
+  }
+
+  // kpp publish's second request: the code of the library's release that waits.
+  http::HttpResponse confirmCode(Registry& registry, std::StringView name, std::StringView code)
+  {
+    return registryTestAnswer(registry, registryTestPost("/registry.cgi/publish/confirm",
+                                                         registryTestForm({"name", std::String(name), "code", std::String(code)})));
+  }
+
+  // The fixture's release I sent, confirmed with the code mailed for it, and its new name approved by the admin: what
+  // the last step answered.
+  std::String published(Registry& registry, i32 i)
+  {
+    http::HttpResponse sent = send(registry, i);
+    require(sent.status == 200, sent.body);
+    http::HttpResponse confirmed = confirmCode(registry, "greet", codeOf(registry));
+    require(confirmed.status == 200, confirmed.body);
+    if (confirmed.body.startsWith("published "))
+      return confirmed.body;
+    return RegistryPublishing(registry).approve("greet", "the admin") + "\n";
+  }
+
+  bool has(std::StringView text, std::StringView part) { return text.find(part) != std::StringView::npos; }
+
+  std::String headerOf(const http::HttpResponse& response, std::StringView name)
+  {
+    for (const http::HttpHeader& h : response.headers)
+      if (h.name == name)
+        return h.value;
+    return std::String();
+  }
+
+  std::String pendingFile(const Registry& registry, std::StringView name, std::StringView file)
+  {
+    return std::toString(registry.accounts, "/pending/", name, "/", file);
+  }
+
   std::String replaced(std::StringView text, std::StringView from, std::StringView to)
   {
     std::String out;
@@ -766,21 +812,19 @@ suite Publishing
     return out;
   }
 
-  // The fixture's three releases, published one after another, make kpp publish's store: the same archives,
-  // manifests and signatures, the same index and log but for the publisher, the maintainer's name instead of the
-  // key's fingerprint.
+  // The fixture's three releases, published one after another (each confirmed with its code, the first also approved
+  // as a new name), make kpp publish's store: the same archives, manifests and signatures, the same index and log but
+  // for the publisher, the maintainer's name instead of the key's fingerprint.
   test MakesTheStoreKppPublishMakes
   {
     Registry registry = registryFor("same-store", {"alice"});
-    http::HttpResponse first = send(registry, 0);
-    check(first.status == 200, first.body);
-    check(first.body == "published greet 1.0.0#0 (sha256-tree:ee57ade29d0f7f6aeb3d5ca7e7b14854edea56aaa1780ac28e6ebc0a1bdd252f) "
-                        "by alice, who owns the name now\n",
-          first.body);
+    check(published(registry, 0) ==
+            "approved the name greet; published greet 1.0.0#0 "
+            "(sha256-tree:ee57ade29d0f7f6aeb3d5ca7e7b14854edea56aaa1780ac28e6ebc0a1bdd252f) by alice, who owns the name now\n");
     for (i32 i = 1; i < 3; ++i)
     {
-      http::HttpResponse next = send(registry, i);
-      check(next.status == 200, next.body);
+      std::String next = published(registry, i);
+      check(next.startsWith("published greet ") && next.endsWith(" by alice\n"), next);
     }
     std::String fingerprint = SshKey::parse(registryReadFile("fixture/keys/alice.pub")).fingerprint();
     check(registryReadFile(registry.store + "/index/greet.json") ==
@@ -802,12 +846,13 @@ suite Publishing
     json::JsonValue names = json::parseJson(registryReadFile(registry.accounts + "/names/greet.json"));
     check(names["owners"].size() == 1 && names["owners"][0].asString() == "alice");
     check(!std::filesystem::exists(std::filesystem::path(registry.accounts + "/lock")));
+    check(std::filesystem::is_empty(std::filesystem::path(registry.accounts + "/pending")));
   }
 
   test RefusesARepeatAndAnOlderRelease
   {
     Registry registry = registryFor("repeat", {"alice"});
-    check(send(registry, 1).status == 200);
+    check(published(registry, 1).startsWith("approved the name greet; published greet 1.0.0#1"));
     http::HttpResponse again = send(registry, 1);
     check(again.status == 409, again.body);
     check(again.body.find("is published") != std::String::npos, again.body);
@@ -831,16 +876,24 @@ suite Publishing
     check(stranger.body.find("is no maintainer's") != std::String::npos, stranger.body);
 
     Registry both = registryFor("other-maintainer", {"alice", "bob"});
-    check(send(both, 0).status == 200);
+    check(published(both, 0).endsWith("by alice, who owns the name now\n"));
     check(sendParts(both, release, archive, bobs).status == 403); // greet is alice's
-    http::HttpResponse aliceAgain = send(both, 1);
-    check(aliceAgain.status == 200, aliceAgain.body);
+    std::String aliceAgain = published(both, 1);
+    check(aliceAgain.startsWith("published greet 1.0.0#1"), aliceAgain);
 
-    // bob publishes first: greet is his, and alice may not.
+    // bob publishes first: greet is his once his code confirms it and the admin approves the name, and alice may not.
     Registry first = registryFor("first-publisher", {"alice", "bob"});
     http::HttpResponse bob = sendParts(first, release, archive, bobs);
     check(bob.status == 200, bob.body);
-    check(bob.body.endsWith("by bob, who owns the name now\n"), bob.body);
+    check(first.outbox.back().to == "bob@fixture.test");
+    // While bob's waits, alice's release of greet waits for nothing: one release of a library waits at a time.
+    http::HttpResponse meanwhile = send(first, 1);
+    check(meanwhile.status == 409, meanwhile.body);
+    check(has(meanwhile.body, "greet 1.0.0#0 by bob waits for bob's code and an admin's approval of the new name greet: kpp.net "
+                              "keeps one release of a library back at a time"),
+          meanwhile.body);
+    check(confirmCode(first, "greet", codeOf(first)).status == 200);
+    check(RegistryPublishing(first).approve("greet", "the admin").endsWith("by bob, who owns the name now"));
     http::HttpResponse alice = send(first, 1);
     check(alice.status == 403, alice.body);
     check(alice.body.find("greet is maintained by bob") != std::String::npos, alice.body);
@@ -873,6 +926,8 @@ suite Publishing
     check(large.status == 413, large.body);
     check(!std::filesystem::exists(std::filesystem::path(registry.store + "/index/greet.json")));
     check(std::filesystem::is_empty(std::filesystem::path(registry.store + "/archives")));
+    check(std::filesystem::is_empty(std::filesystem::path(registry.accounts + "/pending")));
+    check(registry.outbox.empty());
   }
 
   test AnswersOtherRequests
@@ -889,6 +944,10 @@ suite Publishing
     http::HttpResponse wrongMethod;
     registry.handle(get, wrongMethod);
     check(wrongMethod.status == 405);
+    get.path = "/registry.cgi/publish/confirm";
+    http::HttpResponse confirmByGet;
+    registry.handle(get, confirmByGet);
+    check(confirmByGet.status == 405);
     get.path = "/registry.cgi/yank";
     http::HttpResponse unknown;
     registry.handle(get, unknown);
@@ -925,6 +984,267 @@ suite Publishing
     std::filesystem::last_write_time(lock, std::FileClock::now() - std::Seconds(601));
     check(send(registry, 0).status == 200);
     check(!std::filesystem::exists(lock));
+  }
+
+  // A release waits in the accounts, not served, until the code mailed to the account whose key signed it confirms it;
+  // an admin's new name needs no other approval. Wrong codes count, and a code works once.
+  test KeptBackUntilItsCodeConfirmsIt
+  {
+    Registry registry = registryFor("kept-back", {"alice"});
+    std::Vector<std::String> admin = {"maintainer", "alice", "--admin"};
+    require(registryCommand(registry, admin) == 0);
+    http::HttpResponse sent = send(registry, 0);
+    check(sent.status == 200, sent.body);
+    check(sent.body == "kpp.net keeps greet 1.0.0#0 (sha256-tree:ee57ade29d0f7f6aeb3d5ca7e7b14854edea56aaa1780ac28e6ebc0a1bdd252f) "
+                       "back until alice confirms it with the code kpp.net mailed to alice's address: type it on "
+                       "https://registry.test/registry.cgi/account/confirm?name=greet within 7 days\n",
+          sent.body);
+    check(headerOf(sent, "Kpp-Publish") == "pending");
+    require(registry.outbox.size() == 1);
+    const RegistryMail& mail = registry.outbox[0];
+    check(mail.to == "alice@fixture.test");
+    std::String code = codeOf(registry);
+    check(mail.subject == "kpp.net code for greet 1.0.0#0: " + registryShownCode(code), mail.subject);
+    std::String fingerprint = SshKey::parse(registryReadFile("fixture/keys/alice.pub")).fingerprint();
+    check(has(mail.text, std::toString("signed with your key ", fingerprint, ", at ")), mail.text);
+    check(has(mail.text, "https://registry.test/registry.cgi/account/confirm?name=greet, within 7 days:\n\n" +
+                           registryShownCode(code) + "\n"),
+          mail.text);
+    check(!has(mail.text, "an admin"), mail.text);
+    for (std::StringView file : {"pending.json", "release.json", "release.zip", "release.sig", "release.manifest"})
+      check(registryIsFile(pendingFile(registry, "greet", file)), file);
+    check(!registryIsFile(registry.store + "/index/greet.json"));
+    check(std::filesystem::is_empty(std::filesystem::path(registry.store + "/archives")));
+
+    http::HttpResponse wrong = confirmCode(registry, "greet", code == "12345678" ? "87654321" : "1234 5678");
+    check(wrong.status == 403, wrong.body);
+    check(wrong.body == "error: that is not the code kpp.net mailed for greet 1.0.0#0 (4 tries left)\n", wrong.body);
+    check(confirmCode(registry, "greet", "12").status == 403);
+    http::HttpResponse right = confirmCode(registry, "greet", registryShownCode(code));
+    check(right.status == 200, right.body);
+    check(right.body == "published greet 1.0.0#0 (sha256-tree:ee57ade29d0f7f6aeb3d5ca7e7b14854edea56aaa1780ac28e6ebc0a1bdd252f) by "
+                        "alice, who owns the name now\n",
+          right.body);
+    check(registryIsFile(registry.store + "/index/greet.json"));
+    check(!std::filesystem::exists(std::filesystem::path(registry.accounts + "/pending/greet")));
+    http::HttpResponse again = confirmCode(registry, "greet", code);
+    check(again.status == 404, again.body);
+    check(has(again.body, "no release of greet waits on kpp.net"), again.body);
+    std::String log = registryReadFile(registry.accounts + "/log/" + registry.timeText().substr(0, 7) + ".jsonl");
+    for (std::StringView action : {"release sent", "release confirmed", "release published"})
+      check(has(log, std::toString("\"action\": \"", action, "\"")), action, log);
+  }
+
+  // A new name waits for an admin as well, in either order: approved first, the code publishes it; confirmed first,
+  // the admins are mailed, and the approval publishes it and mails its publisher. registry.cgi pending lists what waits.
+  test ANewNameWaitsForAnAdmin
+  {
+    Registry registry = registryFor("new-name", {"alice", "bob"});
+    std::Vector<std::String> admin = {"maintainer", "bob", "--admin"};
+    require(registryCommand(registry, admin) == 0);
+    http::HttpResponse sent = send(registry, 0);
+    check(sent.body.endsWith("within 7 days; greet is a new name, which an admin approves too\n"), sent.body);
+    check(has(registry.outbox.back().text, "greet is a new library on kpp.net, so an admin of kpp.net also approves its name"),
+          registry.outbox.back().text);
+    std::Vector<RegistryPending> waiting = RegistryPublishing(registry).all();
+    require(waiting.size() == 1);
+    check(waiting[0].state() == "waits for alice's code and an admin's approval of the new name greet", waiting[0].state());
+    check(RegistryPublishing(registry).approve("greet", "bob") ==
+          "approved the name greet: greet 1.0.0#0 is published once alice types the code kpp.net mailed");
+    check(RegistryPublishing(registry).all()[0].state() == "waits for alice's code");
+    http::HttpResponse approvedFirst = confirmCode(registry, "greet", codeOf(registry));
+    check(approvedFirst.body.startsWith("published greet 1.0.0#0"), approvedFirst.body);
+
+    Registry other = registryFor("new-name-code-first", {"alice", "bob"});
+    require(registryCommand(other, admin) == 0);
+    check(send(other, 0).status == 200);
+    http::HttpResponse confirmed = confirmCode(other, "greet", codeOf(other));
+    check(confirmed.status == 200, confirmed.body);
+    check(confirmed.body == "greet 1.0.0#0 waits for an admin of kpp.net to approve the new name greet: kpp.net mails alice once "
+                            "it is published\n",
+          confirmed.body);
+    check(!registryIsFile(other.store + "/index/greet.json"));
+    require(other.outbox.size() == 2);
+    check(other.outbox[1].to == "bob@fixture.test");
+    check(other.outbox[1].subject == "kpp.net: approve the new name greet?", other.outbox[1].subject);
+    check(has(other.outbox[1].text, "registry.cgi approve greet"), other.outbox[1].text);
+    http::HttpResponse twice = confirmCode(other, "greet", "12345678");
+    check(twice.status == 409, twice.body);
+    check(RegistryPublishing(other).all()[0].state() == "waits for an admin's approval of the new name greet");
+    std::String approved = RegistryPublishing(other).approve("greet", "the admin");
+    check(approved.startsWith("approved the name greet; published greet 1.0.0#0"), approved);
+    require(other.outbox.size() == 3);
+    check(other.outbox[2].to == "alice@fixture.test");
+    check(other.outbox[2].subject == "greet 1.0.0#0 is published on kpp.net", other.outbox[2].subject);
+    // A known name waits for no admin.
+    check(send(other, 1).body.endsWith("within 7 days\n"));
+    check(confirmCode(other, "greet", codeOf(other)).body.startsWith("published greet 1.0.0#1"));
+  }
+
+  // What ends a release that waits: an admin's refusal (its publisher is told), five wrong codes, 7 days without its
+  // code, its publisher's next release of the library (which replaces it), and its key leaving the account.
+  test WhatEndsAReleaseThatWaits
+  {
+    Registry registry = registryFor("ends", {"alice"});
+    registry.clock = 1796601600;
+    check(send(registry, 0).status == 200);
+    std::String refusedCode = codeOf(registry);
+    check(RegistryPublishing(registry).refuse("greet", "the admin") ==
+          "refused the name greet: kpp.net removed the release that waited with it");
+    check(!std::filesystem::exists(std::filesystem::path(registry.accounts + "/pending/greet")));
+    check(registry.outbox.back().subject == "greet 1.0.0#0 is not published on kpp.net", registry.outbox.back().subject);
+    check(confirmCode(registry, "greet", refusedCode).status == 404);
+
+    check(send(registry, 0).status == 200);
+    std::String code = codeOf(registry);
+    std::String wrong = code == "11111111" ? "22222222" : "11111111";
+    for (i32 i = 0; i < 4; ++i)
+      check(confirmCode(registry, "greet", wrong).status == 403);
+    http::HttpResponse fifth = confirmCode(registry, "greet", wrong);
+    check(fifth.body == "error: five wrong codes for greet 1.0.0#0: kpp.net removed it, and kpp publish sends it again\n", fifth.body);
+    check(confirmCode(registry, "greet", code).status == 404);
+
+    check(send(registry, 0).status == 200);
+    code = codeOf(registry);
+    registry.clock += 7 * 86400;
+    check(confirmCode(registry, "greet", code).status == 404);
+    check(!std::filesystem::exists(std::filesystem::path(registry.accounts + "/pending/greet")));
+
+    // The next release replaces the one before: the first code no longer works, the second publishes the second.
+    check(send(registry, 0).status == 200);
+    std::String first = codeOf(registry);
+    check(send(registry, 1).status == 200);
+    std::String second = codeOf(registry);
+    if (first != second)
+      check(confirmCode(registry, "greet", first).status == 403);
+    check(RegistryPublishing(registry).approve("greet", "the admin").startsWith("approved the name greet: greet 1.0.0#1 is published"));
+    check(confirmCode(registry, "greet", second).body.startsWith("published greet 1.0.0#1"));
+
+    // The key that signed it leaves the account before its code comes: nothing is published.
+    check(send(registry, 2).status == 200);
+    RegistryMaintainer alice;
+    require(registry.readMaintainer("alice", alice));
+    alice.keys.clear();
+    registry.writeMaintainer(alice);
+    http::HttpResponse keyless = confirmCode(registry, "greet", codeOf(registry));
+    check(keyless.status == 409, keyless.body);
+    check(has(keyless.body, "that signed greet 1.1.0#0 is no longer alice's: kpp.net removed the release"), keyless.body);
+    check(!std::filesystem::exists(std::filesystem::path(registry.accounts + "/pending/greet")));
+    json::JsonValue index = json::parseJson(registryReadFile(registry.store + "/index/greet.json"));
+    check(index["releases"].size() == 1);
+  }
+
+  // A request to the account pages, as a browser signed in to the session sends it (no session: none).
+  http::HttpResponse page(Registry& registry, std::StringView method, std::StringView path, std::Vector<std::String> fields,
+                          std::StringView session)
+  {
+    http::HttpRequest request = registryTestPost(path, registryTestForm(fields));
+    if (method == "GET")
+    {
+      request = http::HttpRequest();
+      request.method = "GET";
+      u64 query = path.find('?');
+      request.path = std::String(path.substr(0, query));
+      if (query != std::StringView::npos)
+      {
+        request.query = std::String(path.substr(query + 1));
+        request.parameters = url::parseUrlQuery(request.query);
+      }
+    }
+    if (!session.empty())
+    {
+      http::HttpHeader cookie;
+      cookie.name = "cookie";
+      cookie.value = std::toString("session=", session);
+      request.headers.push_back(cookie);
+    }
+    return registryTestAnswer(registry, request);
+  }
+
+  // The token of the session's forms.
+  std::String formOf(const Registry& registry, std::StringView session)
+  {
+    return json::parseJson(registryReadFile(std::toString(registry.accounts, "/sessions/", sha256::sha256(session).hex(), ".json")))["form"]
+      .asString();
+  }
+
+  // On the pages: the publisher's account page lists the release that waits with a field for its code, the page the
+  // mail links to takes the code alone, an admin's account page lists the new name and approves it (no one else's
+  // does), and the publisher removes a release that waits.
+  test TheAccountPagesConfirmAndApprove
+  {
+    Registry registry = registryFor("pages-confirm", {"alice", "bob"});
+    std::Vector<std::String> admin = {"maintainer", "bob", "--admin"};
+    require(registryCommand(registry, admin) == 0);
+    check(send(registry, 0).status == 200);
+    std::String code = codeOf(registry);
+    std::String alice = RegistrySignIn(registry).startSession("alice");
+    std::String bob = RegistrySignIn(registry).startSession("bob");
+
+    http::HttpResponse account = page(registry, "GET", "/registry.cgi/account", {}, alice);
+    check(account.status == 200, account.body);
+    check(has(account.body, "<h2>Releases that wait</h2>"), account.body);
+    check(has(account.body, "<strong>greet 1.0.0#0</strong>, sent "), account.body);
+    check(has(account.body, "waits for alice&#39;s code and an admin&#39;s approval of the new name greet.") ||
+            has(account.body, "waits for alice's code and an admin's approval of the new name greet."),
+          account.body);
+    check(has(account.body, "<form method=\"post\" action=\"/registry.cgi/account/confirm\"><input type=\"hidden\" name=\"name\" "
+                            "value=\"greet\">"),
+          account.body);
+    check(!has(account.body, "New names to approve"), account.body);
+
+    http::HttpResponse confirmation = page(registry, "GET", "/registry.cgi/account/confirm?name=greet", {}, "");
+    check(confirmation.status == 200, confirmation.body);
+    check(has(confirmation.body, "<h1>Publish greet 1.0.0#0?</h1>"), confirmation.body);
+    http::HttpResponse none = page(registry, "GET", "/registry.cgi/account/confirm?name=other", {}, "");
+    check(none.status == 404, none.body);
+    http::HttpResponse wrong = page(registry, "POST", "/registry.cgi/account/confirm", {"name", "greet", "code", "0000000"}, "");
+    check(wrong.status == 403, wrong.body);
+    check(has(wrong.body, "that is not the code kpp.net mailed for greet 1.0.0#0 (4 tries left)"), wrong.body);
+    http::HttpResponse confirmed = page(registry, "POST", "/registry.cgi/account/confirm", {"name", "greet", "code", code}, "");
+    check(confirmed.status == 200, confirmed.body);
+    check(has(confirmed.body, "<h1>Confirmed</h1>"), confirmed.body);
+    check(registry.outbox.back().to == "bob@fixture.test");
+
+    http::HttpResponse notAdmin =
+      page(registry, "POST", "/registry.cgi/account/approve", {"form", formOf(registry, alice), "name", "greet"}, alice);
+    check(notAdmin.status == 403, notAdmin.body);
+    check(has(notAdmin.body, "only an admin of kpp.net approves or refuses a new name"), notAdmin.body);
+    http::HttpResponse bobs = page(registry, "GET", "/registry.cgi/account", {}, bob);
+    check(has(bobs.body, "<h2>New names to approve</h2>"), bobs.body);
+    check(has(bobs.body, "<strong>greet 1.0.0#0</strong> by alice, sent "), bobs.body);
+    check(has(bobs.body, "alice confirmed it."), bobs.body);
+    http::HttpResponse stale = page(registry, "POST", "/registry.cgi/account/approve", {"form", "0", "name", "greet"}, bob);
+    check(stale.status == 403, stale.body);
+    http::HttpResponse approved =
+      page(registry, "POST", "/registry.cgi/account/approve", {"form", formOf(registry, bob), "name", "greet"}, bob);
+    check(approved.status == 200, approved.body);
+    check(has(approved.body, "approved the name greet; published greet 1.0.0#0"), approved.body);
+    check(!has(approved.body, "New names to approve"), approved.body);
+    check(registryIsFile(registry.store + "/index/greet.json"));
+    check(registry.outbox.back().to == "alice@fixture.test");
+
+    check(send(registry, 1).status == 200);
+    http::HttpResponse removed =
+      page(registry, "POST", "/registry.cgi/account/discard", {"form", formOf(registry, alice), "name", "greet"}, alice);
+    check(removed.status == 200, removed.body);
+    check(has(removed.body, "removed greet 1.0.0#1: nothing of it is published"), removed.body);
+    check(!has(removed.body, "Releases that wait"), removed.body);
+    check(!std::filesystem::exists(std::filesystem::path(registry.accounts + "/pending/greet")));
+  }
+
+  // kpp.net mails an account at most 30 codes for releases an hour, and itself at most 60 mails.
+  test LimitsOnCodeMail
+  {
+    Registry registry = registryFor("code-limits", {"alice"});
+    registry.clock = 1796601600;
+    for (i32 i = 0; i < 30; ++i)
+      require(send(registry, 0).status == 200, i);
+    http::HttpResponse refused = send(registry, 0);
+    check(refused.status == 429, refused.body);
+    check(has(refused.body, "kpp.net mailed alice 30 codes for releases in the last hour"), refused.body);
+    registry.clock += 3600;
+    check(send(registry, 0).status == 200);
   }
 }
 

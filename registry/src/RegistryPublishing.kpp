@@ -1,0 +1,498 @@
+// A release's way into the store (README.md, "A publish" and "Confirming a release"): kpp publish sends it, registry.cgi
+// checks it and keeps it back in the accounts' pending/NAME/, mailing a code to the account whose key signed it; the
+// code confirms it, an admin approves a new library's name, and then it goes into the store as kpp publish --store
+// writes a release. What changes pending/, the store or names/ runs under the accounts' lock; mail goes out after it.
+struct RegistryPublishing
+{
+  RegistryPublishing(Registry& registry) : registry(&registry) {}
+
+  // POST .../publish from kpp publish: the release checked (README.md, "A publish"), then kept back until its
+  // publisher's code confirms it. A release of the same library that its publisher sent before and did not confirm is
+  // replaced; another maintainer's that waits is not.
+  std::String upload(const http::HttpRequest& request)
+  {
+    std::Vector<http::HttpPart> parts = request.multipart();
+    const http::HttpPart* releasePart = registryPart(parts, "release");
+    const http::HttpPart* archivePart = registryPart(parts, "archive");
+    const http::HttpPart* signaturePart = registryPart(parts, "signature");
+    if (!releasePart || !archivePart || !signaturePart)
+      throw RegistryError(400, "a release comes as the parts release, archive and signature, as kpp publish sends it");
+    json::JsonValue sent;
+    json::JsonParseError parseError;
+    if (!json::tryParseJson(releasePart->data, sent, &parseError))
+      throw RegistryError(400, std::toString("the release is not JSON: ", parseError.what()));
+    RegistryRelease release = RegistryRelease::read(sent);
+    SshSignature signature = SshSignature::parse(signaturePart->data);
+    if (!signature.verify("kpp-release", release.signedText()))
+      throw RegistryError(403, std::toString("the signature is not one by ", signature.key.fingerprint(), " over ",
+                                             release.shown(), " (", release.tree, ") in the namespace kpp-release"));
+    RegistryMaintainer maintainer;
+    if (!this.registry->maintainerOf(signature.key, maintainer))
+      throw RegistryError(403, std::toString("the key ", signature.key.fingerprint(), " is no maintainer's on kpp.net"));
+    std::Vector<RegistryFile> files = registryUnzip(archivePart->data, this.registry->limit);
+    registryCheckFiles(files);
+    std::String manifest = registryManifest(files);
+    std::String tree = registryTreeOf(manifest);
+    if (tree != release.tree)
+      throw RegistryError(400, std::toString("the archive's files hash to ", tree, ", and the release is ", release.tree));
+    files.clear();
+
+    std::String code = registryNewCode();
+    RegistryPending pending;
+    {
+      RegistryLock lock(this.registry->accounts + "/lock");
+      this.removeEnded();
+      json::JsonValue index;
+      bool known = this.check(release, maintainer.name, signaturePart->data, manifest, index);
+      RegistryPending waiting;
+      if (this.read(release.name, waiting) && waiting.publisher != maintainer.name)
+        throw RegistryError(409, std::toString(waiting.shown(), " by ", waiting.publisher, " ", waiting.state(),
+                                               ": kpp.net keeps one release of a library back at a time"));
+      // The codes' mail: kpp.net's 60 an hour, and 30 an hour for one account's releases.
+      i64 now = this.registry->seconds();
+      RegistrySignIn signIn(*this.registry);
+      RegistryLimits limits = signIn.limits(now);
+      std::String who = "publish " + maintainer.name;
+      if (limits.sent.size() >= 60)
+        throw RegistryError(503, "kpp.net sent 60 mails in the last hour, as many as it sends: kpp publish sends it again later");
+      if (limits.of(who) >= 30)
+        throw RegistryError(429, std::toString("kpp.net mailed ", maintainer.name, " 30 codes for releases in the last hour: ",
+                                               "kpp publish sends it again later"));
+      limits.note(who, now);
+      registryWriteFile(this.registry->accounts + "/limits.json", json::writeJsonPretty(limits.json()) + "\n");
+
+      pending.name = release.name;
+      pending.version = release.version;
+      pending.revision = release.revision;
+      pending.tree = release.tree;
+      pending.publisher = maintainer.name;
+      pending.key = signature.key.fingerprint();
+      for (const RegistryMaintainerKey& k : maintainer.keys)
+        if (SshKey::parse(k.key).blob == signature.key.blob)
+          pending.computer = k.computer;
+      pending.sent = this.registry->timeText();
+      pending.expires = now + REGISTRY_PENDING_SECONDS;
+      pending.hash = sha256::sha256(code).hex();
+      pending.newName = !known;
+      // An admin's new name needs no other admin: the admin's code approves it.
+      if (!known && maintainer.admin)
+        pending.approved = maintainer.name;
+      std::String directory = this.directory(release.name);
+      std::filesystem::remove_all(std::filesystem::path(directory));
+      registryWriteFile(directory + "/release.json", releasePart->data);
+      registryWriteFile(directory + "/release.zip", archivePart->data);
+      registryWriteFile(directory + "/release.sig", signaturePart->data);
+      registryWriteFile(directory + "/release.manifest", manifest);
+      this.write(pending);
+      this.log("sent", pending, pending.key);
+    }
+    RegistryMail mail;
+    mail.to = maintainer.email;
+    mail.subject = std::toString("kpp.net code for ", pending.shown(), ": ", registryShownCode(code));
+    mail.text = std::toString("kpp.net received ", pending.shown(), " (", pending.tree, ") from kpp publish, signed with your key ",
+                              pending.key, pending.computer.empty() ? "" : " of ", pending.computer, ", at ", pending.sent,
+                              ".\n\nIt is published once you type this code where kpp publish asks for it, or on ",
+                              this.confirmPage(pending.name), ", within 7 days:\n\n", registryShownCode(code), "\n\n",
+                              pending.waitsForAdmin()
+                                ? std::toString(pending.name, " is a new library on kpp.net, so an admin of kpp.net also approves ",
+                                                "its name before it is served.\n\n")
+                                : std::String(),
+                              "If you did not publish it, someone else has that key: remove it on ", this.registry->accountPage(),
+                              ", and nothing is published.\n\nkpp.net\n");
+    this.registry->send(mail);
+    return std::toString("kpp.net keeps ", pending.shown(), " (", pending.tree, ") back until ", pending.publisher,
+                         " confirms it with the code kpp.net mailed to ", pending.publisher, "'s address: type it on ",
+                         this.confirmPage(pending.name), " within 7 days",
+                         pending.waitsForAdmin() ? std::toString("; ", pending.name, " is a new name, which an admin approves too")
+                                                 : std::String());
+  }
+
+  // A code typed for the release of the library that waits: POST .../publish/confirm (kpp publish's), or the
+  // confirmation page's form. The code alone proves its publisher's mail. Five wrong codes remove the release.
+  std::String confirm(std::StringView name, std::StringView typed)
+  {
+    std::String done;
+    {
+      RegistryLock lock(this.registry->accounts + "/lock");
+      this.removeEnded();
+      RegistryPending pending = this.waiting(name);
+      if (!pending.confirmed.empty())
+        throw RegistryError(409, std::toString(pending.shown(), " is confirmed already: it ", pending.state()));
+      std::String digits = registryCodeDigits(typed);
+      if (digits.empty() || sha256::sha256(digits).hex() != pending.hash)
+      {
+        ++pending.tries;
+        if (pending.tries >= 5)
+        {
+          this.remove(pending, "five wrong codes");
+          throw RegistryError(403, std::toString("five wrong codes for ", pending.shown(), ": kpp.net removed it, and kpp ",
+                                                 "publish sends it again"));
+        }
+        this.write(pending);
+        throw RegistryError(403, std::toString("that is not the code kpp.net mailed for ", pending.shown(), " (",
+                                               5 - pending.tries, " tries left)"));
+      }
+      pending.confirmed = this.registry->timeText();
+      pending.hash.clear();
+      this.log("confirmed", pending, "");
+      if (!pending.waitsForAdmin())
+        done = this.release(pending);
+      else
+      {
+        this.write(pending);
+        this.tellAdmins(pending);
+        done = std::toString(pending.shown(), " waits for an admin of kpp.net to approve the new name ", pending.name,
+                             ": kpp.net mails ", pending.publisher, " once it is published");
+      }
+    }
+    this.sendNotices();
+    return done;
+  }
+
+  // An admin's approval of the new name a release waits with: `registry.cgi approve NAME` over SSH (admin "the admin") or
+  // an admin's account page. A release its publisher confirmed goes into the store.
+  std::String approve(std::StringView name, std::StringView admin)
+  {
+    std::String done;
+    {
+      RegistryLock lock(this.registry->accounts + "/lock");
+      this.removeEnded();
+      RegistryPending pending = this.waiting(name);
+      if (!pending.waitsForAdmin())
+        throw RegistryError(409, std::toString(pending.shown(), " ",
+                                               pending.newName ? std::toString("was approved by ", pending.approved)
+                                                               : std::String("is no new library's: its maintainers publish it"),
+                                               pending.confirmed.empty() ? "; it waits for its publisher's code" : ""));
+      pending.approved = std::String(admin);
+      this.log("approved", pending, admin);
+      if (pending.confirmed.empty())
+      {
+        this.write(pending);
+        done = std::toString("approved the name ", pending.name, ": ", pending.shown(), " is published once ", pending.publisher,
+                             " types the code kpp.net mailed");
+      }
+      else
+      {
+        done = std::toString("approved the name ", pending.name, "; ", this.release(pending));
+        this.notice(pending.publisher, std::toString(pending.shown(), " is published on kpp.net"),
+                    std::toString(pending.shown(), " (", pending.tree, ") is published on kpp.net: an admin approved the new ",
+                                  "name ", pending.name, ".\n\nkpp.net\n"));
+      }
+    }
+    this.sendNotices();
+    return done;
+  }
+
+  // An admin's refusal of a new name: the release is removed, and its publisher told.
+  std::String refuse(std::StringView name, std::StringView admin)
+  {
+    {
+      RegistryLock lock(this.registry->accounts + "/lock");
+      this.removeEnded();
+      RegistryPending pending = this.waiting(name);
+      if (!pending.waitsForAdmin())
+        throw RegistryError(409, std::toString(pending.shown(), " waits for no admin: its publisher's code publishes it"));
+      this.remove(pending, std::toString("refused by ", admin));
+      this.notice(pending.publisher, std::toString(pending.shown(), " is not published on kpp.net"),
+                  std::toString("An admin of kpp.net did not approve the new name ", pending.name, ", so ", pending.shown(),
+                                " is not published, and kpp.net keeps nothing of it.\n\nkpp.net\n"));
+    }
+    this.sendNotices();
+    return std::toString("refused the name ", name, ": kpp.net removed the release that waited with it");
+  }
+
+  // The publisher's removal of a release that waits (the account page).
+  std::String discard(std::StringView name, std::StringView account)
+  {
+    RegistryLock lock(this.registry->accounts + "/lock");
+    this.removeEnded();
+    RegistryPending pending = this.waiting(name);
+    if (pending.publisher != account)
+      throw RegistryError(403, std::toString(pending.shown(), " is ", pending.publisher, "'s"));
+    this.remove(pending, std::toString("removed by ", account));
+    return std::toString("removed ", pending.shown(), ": nothing of it is published");
+  }
+
+  // The releases that wait, oldest first; those whose time ended are left out (removeEnded removes them).
+  std::Vector<RegistryPending> all() const
+  {
+    std::Vector<RegistryPending> found;
+    std::filesystem::path directory(this.registry->accounts + "/pending");
+    if (!std::filesystem::is_directory(directory))
+      return found;
+    for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(directory))
+    {
+      std::String file = entry.path().string() + "/pending.json";
+      if (!registryIsFile(file))
+        continue;
+      RegistryPending p = RegistryPending::read(json::parseJson(registryReadFile(file)));
+      if (!this.ended(p))
+        found.push_back(p);
+    }
+    std::sort(found.begin(), found.end(),
+              [](const RegistryPending& a, const RegistryPending& b) { return a.sent < b.sent || (a.sent == b.sent && a.name < b.name); });
+    return found;
+  }
+
+  // The checks of a release against the store and the accounts, at its upload and again when it goes into the store,
+  // which may have changed while it waited: who maintains the library, whether the name is one a library takes, the
+  // order of its releases, and an archive already in the store. Returns whether the name is known; index is the
+  // library's index, or a new one.
+  bool check(const RegistryRelease& release, std::StringView publisher, std::StringView signature, std::StringView manifest,
+             json::JsonValue& index) const
+  {
+    if (!registryIsFile(this.registry->store + "/index/config.json"))
+      throw RegistryError(500, std::toString("the store ", this.registry->store, " is not set up: registry.cgi init makes it"));
+    RegistryOwners owners;
+    bool known = this.registry->readOwners(release.name, owners);
+    if (known && !owners.maintains(publisher))
+      throw RegistryError(403, std::toString(release.name, " is maintained by ", owners.list(), ", and ", publisher,
+                                             " is not one of them: an owner of it adds maintainers"));
+    if (!known && registryReservedName(release.name))
+      throw RegistryError(403, std::toString(release.name, " is a name no library takes (kpp's, the standard library's or a ",
+                                             "word of the language)"));
+    std::String indexPath = this.registry->store + "/index/" + release.name + ".json";
+    index = json::JsonValue::object();
+    if (registryIsFile(indexPath))
+    {
+      if (!json::tryParseJson(registryReadFile(indexPath), index) || !index.isObject() || !index.contains("releases") ||
+          !index["releases"].isArray())
+        throw RegistryError(500, std::toString(indexPath, " is not a library's index: the store is damaged"));
+      if (!known)
+        throw RegistryError(500, std::toString("the store has releases of ", release.name,
+                                               ", and the accounts no maintainer of it: the admin sets them"));
+    }
+    else
+    {
+      index.set("name", release.name);
+      index.set("releases", json::JsonValue::array());
+    }
+    this.registry->checkOrder(release, index["releases"]);
+    std::String base = this.registry->store + "/" + registryArchiveOf(release.tree);
+    if (registryIsFile(base + ".manifest") && registryReadFile(base + ".manifest") != manifest)
+      throw RegistryError(500, std::toString(base, ".manifest is not this release's manifest: the store is damaged"));
+    if (registryIsFile(base + ".sig") && registryReadFile(base + ".sig") != signature)
+      throw RegistryError(409, std::toString("the files of ", release.shown(), " are in the store already, signed as another ",
+                                             "release"));
+    return known;
+  }
+
+  // The release into the store, under the caller's lock, once its publisher confirmed it and an admin approved a new
+  // name: the checks again, then its archive, manifest and signature (each written once), the library's index, a new
+  // name's names/NAME.json and a line of the store's log. pending/NAME/ is removed, also when a check refuses it for
+  // good.
+  std::String release(const RegistryPending& pending)
+  {
+    std::String directory = this.directory(pending.name);
+    RegistryRelease release = RegistryRelease::read(json::parseJson(registryReadFile(directory + "/release.json")));
+    std::String archive = registryReadFile(directory + "/release.zip");
+    std::String signatureText = registryReadFile(directory + "/release.sig");
+    std::String manifest = registryReadFile(directory + "/release.manifest");
+    SshSignature signature = SshSignature::parse(signatureText);
+    RegistryMaintainer maintainer;
+    if (!this.registry->maintainerOf(signature.key, maintainer) || maintainer.name != pending.publisher)
+    {
+      this.remove(pending, "its key is no longer its publisher's");
+      throw RegistryError(409, std::toString("the key ", pending.key, " that signed ", pending.shown(), " is no longer ",
+                                             pending.publisher, "'s: kpp.net removed the release, and nothing of it is published"));
+    }
+    json::JsonValue index;
+    bool known = false;
+    try
+    {
+      known = this.check(release, pending.publisher, signatureText, manifest, index);
+    }
+    catch (const RegistryError& e)
+    {
+      if (e.status == 403 || e.status == 409)
+        this.remove(pending, e.what());
+      throw;
+    }
+
+    std::String relative = registryArchiveOf(release.tree);
+    std::String base = this.registry->store + "/" + relative;
+    if (!registryIsFile(base + ".zip"))
+      registryWriteFile(base + ".zip", archive);
+    if (!registryIsFile(base + ".manifest"))
+      registryWriteFile(base + ".manifest", manifest);
+    if (!registryIsFile(base + ".sig"))
+      registryWriteFile(base + ".sig", signatureText);
+    std::String archived = registryReadFile(base + ".zip");
+    std::String published = this.registry->now.empty() ? registryUtcNow("%Y-%m-%dT%H:%M:%SZ") : this.registry->now;
+    std::String archiveSha256 = sha256::sha256(archived).hex();
+    json::JsonValue entry =
+      release.entry(relative + ".zip", archiveSha256, i64(archived.size()), published, pending.publisher, relative + ".sig");
+    index.find("releases")->push(entry);
+    registryWriteFile(this.registry->store + "/index/" + release.name + ".json", json::writeJsonPretty(index) + "\n");
+    if (!known)
+    {
+      RegistryOwners owners;
+      owners.name = release.name;
+      owners.owners.push_back(pending.publisher);
+      owners.maintainers.push_back(pending.publisher);
+      registryWriteFile(this.registry->accounts + "/names/" + release.name + ".json", json::writeJsonPretty(owners.json()) + "\n");
+    }
+    json::JsonValue logged = json::JsonValue::object();
+    logged.set("time", published);
+    logged.set("action", "publish");
+    logged.set("name", release.name);
+    logged.set("version", release.version);
+    logged.set("revision", release.revision);
+    logged.set("tree", release.tree);
+    logged.set("publisher", pending.publisher);
+    registryAppendLine(this.registry->store + "/log/" + std::StringView(published).substr(0, 7) + ".jsonl", registryOneLine(logged));
+    std::filesystem::remove_all(std::filesystem::path(directory));
+    this.log("published", pending, "");
+    return std::toString("published ", release.shown(), " (", release.tree, ") by ", pending.publisher,
+                         known ? "" : ", who owns the name now");
+  }
+
+  // The page that takes the code of the library's release that waits.
+  std::String confirmPage(std::StringView name) const
+  {
+    return std::toString(this.registry->accountPage(), "/confirm?name=", url::urlEncode(name));
+  }
+
+  // The release of the library that waits; refused when none does.
+  RegistryPending waiting(std::StringView name) const
+  {
+    RegistryPending pending;
+    if (!registryName(name) || !this.read(name, pending) || this.ended(pending))
+      throw RegistryError(404, std::toString("no release of ", name, " waits on kpp.net (one waits for its code 7 days; kpp ",
+                                             "publish sends it again)"));
+    return pending;
+  }
+
+  bool read(std::StringView name, RegistryPending& out) const
+  {
+    std::String file = this.directory(name) + "/pending.json";
+    if (!registryIsFile(file))
+      return false;
+    out = RegistryPending::read(json::parseJson(registryReadFile(file)));
+    return true;
+  }
+
+  void write(const RegistryPending& pending) const
+  {
+    registryWriteFile(this.directory(pending.name) + "/pending.json", json::writeJsonPretty(pending.json()) + "\n");
+  }
+
+  std::String directory(std::StringView name) const { return std::toString(this.registry->accounts, "/pending/", name); }
+
+  // An unconfirmed release's time ended: it is removed when the lock is next held (removeEnded).
+  bool ended(const RegistryPending& pending) const
+  {
+    return pending.confirmed.empty() && pending.expires <= this.registry->seconds();
+  }
+
+  // Removes the releases whose time ended, under the caller's lock.
+  void removeEnded()
+  {
+    std::filesystem::path directory(this.registry->accounts + "/pending");
+    if (!std::filesystem::is_directory(directory))
+      return;
+    std::Vector<RegistryPending> ended;
+    for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(directory))
+    {
+      std::String file = entry.path().string() + "/pending.json";
+      if (!registryIsFile(file))
+        continue;
+      RegistryPending p = RegistryPending::read(json::parseJson(registryReadFile(file)));
+      if (this.ended(p))
+        ended.push_back(p);
+    }
+    for (const RegistryPending& p : ended)
+      this.remove(p, "not confirmed within 7 days");
+  }
+
+  // The release removed, with a line in the accounts' log saying why.
+  void remove(const RegistryPending& pending, std::StringView why)
+  {
+    std::filesystem::remove_all(std::filesystem::path(this.directory(pending.name)));
+    this.log("removed", pending, why);
+  }
+
+  // A mail to every admin but the publisher: a new name waits for them.
+  void tellAdmins(const RegistryPending& pending)
+  {
+    std::filesystem::path directory(this.registry->accounts + "/maintainers");
+    for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(directory))
+    {
+      if (!entry.path().filename().string().endsWith(".json"))
+        continue;
+      RegistryMaintainer m = RegistryMaintainer::read(json::parseJson(registryReadFile(entry.path().string())));
+      if (!m.admin || m.name == pending.publisher)
+        continue;
+      this.notice(m.name, std::toString("kpp.net: approve the new name ", pending.name, "?"),
+                  std::toString(pending.publisher, " published ", pending.shown(), " (", pending.tree, "), the first release of ",
+                                "the new name ", pending.name, ", and confirmed it with their code. It is served once an admin ",
+                                "approves the name: on ", this.registry->accountPage(), ", or over SSH with registry.cgi approve ",
+                                pending.name, " (registry.cgi refuse ", pending.name, " removes it).\n\nkpp.net\n"));
+    }
+  }
+
+  // A mail that tells an account what happened, under the caller's lock: sent after it (sendNotices), and only while
+  // kpp.net's 60 mails an hour allow it, since nothing waits for it.
+  void notice(std::StringView account, std::StringView subject, std::StringView text)
+  {
+    RegistryMaintainer m;
+    if (!this.registry->readMaintainer(account, m) || !registryEmail(m.email))
+      return;
+    i64 now = this.registry->seconds();
+    RegistrySignIn signIn(*this.registry);
+    RegistryLimits limits = signIn.limits(now);
+    if (limits.sent.size() >= 60)
+    {
+      fprintf(stderr, "registry.cgi: no mail to %s about %s: kpp.net sent 60 mails in the last hour\n", m.name.c_str(),
+              std::String(subject).c_str());
+      return;
+    }
+    limits.note("notices", now);
+    registryWriteFile(this.registry->accounts + "/limits.json", json::writeJsonPretty(limits.json()) + "\n");
+    RegistryMail mail;
+    mail.to = m.email;
+    mail.subject = std::String(subject);
+    mail.text = std::String(text);
+    this.notices.push_back(mail);
+  }
+
+  // The notices sent; one sendmail refused is reported on standard error (the server's log), and the rest still go.
+  void sendNotices()
+  {
+    for (const RegistryMail& mail : this.notices)
+      try
+      {
+        this.registry->send(mail);
+      }
+      catch (const RegistryError& e)
+      {
+        fprintf(stderr, "registry.cgi: %s\n", e.what());
+      }
+    this.notices.clear();
+  }
+
+  // A line in the accounts' log about a release that waits.
+  void log(std::StringView action, const RegistryPending& pending, std::StringView what)
+  {
+    std::String time = this.registry->timeText();
+    json::JsonValue line = json::JsonValue::object();
+    line.set("time", time);
+    line.set("action", std::toString("release ", action));
+    line.set("account", pending.publisher);
+    line.set("release", pending.shown());
+    if (!what.empty())
+      line.set("what", std::String(what));
+    registryAppendLine(std::toString(this.registry->accounts, "/log/", std::StringView(time).substr(0, 7), ".jsonl"),
+                       registryOneLine(line));
+  }
+
+  Registry* registry = nullptr;
+  std::Vector<RegistryMail> notices; // mail to send once the lock is released
+};
+
+// Where a release's files are in the store: archives/HH/HEX (its tree hash's hex digits, HH their first two).
+std::String registryArchiveOf(std::StringView tree)
+{
+  std::StringView hex = tree.substr(12);
+  return std::toString("archives/", hex.substr(0, 2), "/", hex);
+}

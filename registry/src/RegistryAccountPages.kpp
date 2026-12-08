@@ -1,5 +1,7 @@
 // The account pages registry.cgi serves under /account (README.md, "Accounts"): sign in with a code emailed to you,
-// then your account's keys and libraries. They take the site's stylesheet; every form posts back to registry.cgi.
+// then your account's keys, libraries and releases that wait, and an admin's new names to approve; and the page that
+// takes the code mailed for a release (README.md, "Confirming a release"). They take the site's stylesheet; every form
+// posts back to registry.cgi.
 
 constexpr html::HtmlTemplate registryPage{R"(<!DOCTYPE html>
 <html lang="en">
@@ -19,6 +21,9 @@ constexpr html::HtmlTemplate registryPage{R"(<!DOCTYPE html>
 )"};
 
 constexpr html::HtmlTemplate registryErrorLine{R"(<p class="error"><strong>{{text}}</strong></p>
+)"};
+
+constexpr html::HtmlTemplate registryNoticeLine{R"(<p class="notice"><strong>{{text}}</strong></p>
 )"};
 
 constexpr html::HtmlTemplate registrySignInPage{R"(<h1>Sign in</h1>
@@ -53,8 +58,8 @@ constexpr html::HtmlTemplate registryNewAccountPage{R"(<h1>A new account</h1>
 )"};
 
 constexpr html::HtmlTemplate registryAccountPage{R"(<h1>{{name}}</h1>
-<p>Signed in with {{email}}, which kpp.net keeps to itself.</p>
-<h2>Keys</h2>
+{{notice}}<p>Signed in with {{email}}, which kpp.net keeps to itself.</p>
+{{waiting}}{{approvals}}<h2>Keys</h2>
 <p>kpp publish signs each release with one of these keys. <code>kpp login</code> adds the key of the computer it runs on.</p>
 {{keys}}
 <h2>Libraries</h2>
@@ -88,6 +93,39 @@ constexpr html::HtmlTemplate registryLibraryList{R"(<ul>
 constexpr html::HtmlTemplate registryNoLibraries{R"(<p>None yet: <code>kpp publish</code> in a library's directory publishes it, and whoever first publishes a name owns it.</p>
 )"};
 
+constexpr html::HtmlTemplate registryWaitingSection{R"(<h2>Releases that wait</h2>
+<p>kpp.net serves none of these until you type the code it mailed you for each, within 7 days.</p>
+<ul class="pending">
+{{items}}</ul>
+)"};
+
+constexpr html::HtmlTemplate registryWaitingItem{R"(<li><strong>{{release}}</strong>, sent {{sent}} with the key <code>{{key}}</code>: {{state}}.
+{{confirm}}<form method="post" action="{{discard}}"><input type="hidden" name="form" value="{{form}}"><input type="hidden" name="name" value="{{name}}"><button>Remove it</button></form></li>
+)"};
+
+constexpr html::HtmlTemplate registryCodeForm{R"(<form method="post" action="{{action}}"><input type="hidden" name="name" value="{{name}}"><label>Code <input name="code" inputmode="numeric" autocomplete="one-time-code" required></label> <button>Publish</button></form>
+)"};
+
+constexpr html::HtmlTemplate registryApprovalSection{R"(<h2>New names to approve</h2>
+<p>A new library's first release is served once an admin approves its name and its publisher has typed their code.</p>
+<ul class="pending">
+{{items}}</ul>
+)"};
+
+constexpr html::HtmlTemplate registryApprovalItem{R"(<li><strong>{{release}}</strong> by {{publisher}}, sent {{sent}}: {{state}}.
+<form method="post" action="{{approve}}"><input type="hidden" name="form" value="{{form}}"><input type="hidden" name="name" value="{{name}}"><button>Approve the name</button></form>
+<form method="post" action="{{refuse}}"><input type="hidden" name="form" value="{{form}}"><input type="hidden" name="name" value="{{name}}"><button>Refuse it</button></form></li>
+)"};
+
+constexpr html::HtmlTemplate registryConfirmPage{R"(<h1>Publish {{release}}?</h1>
+{{error}}<p>kpp publish sent {{release}} (<code>{{tree}}</code>) at {{sent}}, signed with {{publisher}}'s key <code>{{key}}</code>. The code kpp.net mailed {{publisher}} publishes it.</p>
+{{form}})"};
+
+constexpr html::HtmlTemplate registryConfirmedPage{R"(<h1>{{title}}</h1>
+{{error}}<p>{{text}}</p>
+<p><a href="{{account}}">Your account</a></p>
+)"};
+
 // One request to the pages: base is registry.cgi's own path (/registry.cgi), route what follows it (/account/code).
 // A page of kpp.net that sends someone to sign in names itself as return (/registry.cgi/account?return=/forum/...): the
 // forms carry it, and signing in goes back there. The session's cookie is kpp.net's whole site's (Path=/), which the
@@ -105,6 +143,12 @@ struct RegistryAccountPages
                        "base-uri 'none'");
     response.setHeader("X-Frame-Options", "DENY");
     response.setHeader("Referrer-Policy", "same-origin");
+    if (route == "/account/confirm" && (request.method == "GET" || request.method == "HEAD"))
+    {
+      const std::String* name = request.parameter("name");
+      this.confirmPage(response, name ? *name : std::String(), "");
+      return;
+    }
     if (route == "/account" && (request.method == "GET" || request.method == "HEAD"))
     {
       const std::String* back = request.parameter("return");
@@ -137,7 +181,10 @@ struct RegistryAccountPages
       this.code(request, response, form);
     else if (route == "/account/verify")
       this.verify(response, form);
-    else if (route == "/account/remove-key" || route == "/account/sign-out")
+    else if (route == "/account/confirm")
+      this.confirm(response, form);
+    else if (route == "/account/remove-key" || route == "/account/sign-out" || route == "/account/discard" ||
+             route == "/account/approve" || route == "/account/refuse")
       this.change(request, response, form, route);
     else
       response.redirect(this.base + "/account");
@@ -245,6 +292,27 @@ struct RegistryAccountPages
       response.redirect(this.base + "/account");
       return;
     }
+    if (route == "/account/discard" || route == "/account/approve" || route == "/account/refuse")
+    {
+      RegistryPublishing publishing(*this.signIn.registry);
+      std::String name = registryField(form, "name");
+      try
+      {
+        RegistryMaintainer m;
+        if (route != "/account/discard" && (!this.signIn.registry->readMaintainer(session.name, m) || !m.admin))
+          throw RegistryError(403, "only an admin of kpp.net approves or refuses a new name");
+        std::String done = route == "/account/discard" ? publishing.discard(name, session.name)
+                           : route == "/account/approve" ? publishing.approve(name, session.name)
+                                                         : publishing.refuse(name, session.name);
+        this.accountPage(response, session, done, "");
+      }
+      catch (const RegistryError& e)
+      {
+        response.status = e.status;
+        this.accountPage(response, session, "", e.what());
+      }
+      return;
+    }
     std::String fingerprint = registryField(form, "key");
     RegistryLock lock(this.signIn.registry->accounts + "/lock");
     RegistryMaintainer m;
@@ -286,13 +354,35 @@ struct RegistryAccountPages
                                              {"code", code}, {"name", name}, {"back", this.back}}));
   }
 
-  void accountPage(http::HttpResponse& response, const RegistrySession& session)
+  // The signed-in account's page, with a line that says what a form did, or why it was refused.
+  void accountPage(http::HttpResponse& response, const RegistrySession& session, std::StringView notice = "",
+                   std::StringView error = "")
   {
     RegistryMaintainer m;
     if (!this.signIn.registry->readMaintainer(session.name, m))
     {
       this.signInPage(response, "", "");
       return;
+    }
+    RegistryPublishing publishing(*this.signIn.registry);
+    html::SafeHtml waiting;
+    html::SafeHtml approvals;
+    for (const RegistryPending& p : publishing.all())
+    {
+      if (p.publisher == m.name)
+        waiting << registryWaitingItem.render(
+          {{"release", p.shown()}, {"sent", registryShownTime(p.sent)}, {"key", p.key},
+           {"state", p.state().empty() ? std::String("it is published once kpp.net gets to it") : p.state()},
+           {"confirm", p.confirmed.empty() ? registryCodeForm.render({{"action", this.base + "/account/confirm"}, {"name", p.name}})
+                                           : html::SafeHtml()},
+           {"discard", this.base + "/account/discard"}, {"form", session.form}, {"name", p.name}});
+      if (m.admin && p.waitsForAdmin())
+        approvals << registryApprovalItem.render(
+          {{"release", p.shown()}, {"publisher", p.publisher}, {"sent", registryShownTime(p.sent)},
+           {"state", p.confirmed.empty() ? std::toString(p.publisher, " has not typed their code yet")
+                                         : std::toString(p.publisher, " confirmed it")},
+           {"approve", this.base + "/account/approve"}, {"refuse", this.base + "/account/refuse"}, {"form", session.form},
+           {"name", p.name}});
     }
     html::SafeHtml rows;
     for (const RegistryMaintainerKey& k : m.keys)
@@ -311,9 +401,70 @@ struct RegistryAccountPages
       items << registryLibraryItem.render({{"name", owners.name}, {"role", owner ? "(owner)" : "(maintainer)"}});
     }
     html::SafeHtml libraries = items.str().empty() ? registryNoLibraries.render({}) : registryLibraryList.render({{"items", items}});
+    html::SafeHtml line = !error.empty() ? this.error(error)
+                          : notice.empty() ? html::SafeHtml()
+                                           : registryNoticeLine.render({{"text", notice}});
     this.page(response, m.name,
-              registryAccountPage.render({{"name", m.name}, {"email", m.email}, {"keys", keys}, {"libraries", libraries},
-                                          {"signOut", this.base + "/account/sign-out"}, {"form", session.form}}));
+              registryAccountPage.render(
+                {{"name", m.name}, {"notice", line}, {"email", m.email},
+                 {"waiting", waiting.str().empty() ? html::SafeHtml() : registryWaitingSection.render({{"items", waiting}})},
+                 {"approvals", approvals.str().empty() ? html::SafeHtml() : registryApprovalSection.render({{"items", approvals}})},
+                 {"keys", keys}, {"libraries", libraries}, {"signOut", this.base + "/account/sign-out"},
+                 {"form", session.form}}));
+  }
+
+  // GET /account/confirm?name=NAME, the page a release's mail links to: the release that waits, and a field for its code,
+  // which is all it takes (the code proves the publisher's mail).
+  void confirmPage(http::HttpResponse& response, std::StringView name, std::StringView error)
+  {
+    RegistryPublishing publishing(*this.signIn.registry);
+    RegistryPending p;
+    try
+    {
+      p = publishing.waiting(name);
+    }
+    catch (const RegistryError& e)
+    {
+      response.status = e.status;
+      this.page(response, "No release waits",
+                registryConfirmedPage.render({{"title", "No release waits"}, {"error", html::SafeHtml()}, {"text", e.what()},
+                                              {"account", this.base + "/account"}}));
+      return;
+    }
+    html::SafeHtml form = p.confirmed.empty()
+                            ? registryCodeForm.render({{"action", this.base + "/account/confirm"}, {"name", p.name}})
+                            : registryNoticeLine.render({{"text", std::toString("It is confirmed, and ", p.state(), ".")}});
+    this.page(response, std::toString("Publish ", p.shown()),
+              registryConfirmPage.render({{"release", p.shown()}, {"error", this.error(error)}, {"tree", p.tree},
+                                          {"sent", registryShownTime(p.sent)}, {"publisher", p.publisher}, {"key", p.key},
+                                          {"form", form}}));
+  }
+
+  // POST /account/confirm: the code, from the confirmation page or the account page.
+  void confirm(http::HttpResponse& response, const std::Vector<url::UrlQueryParameter>& form)
+  {
+    std::String name = registryField(form, "name");
+    RegistryPublishing publishing(*this.signIn.registry);
+    std::String done;
+    try
+    {
+      done = publishing.confirm(name, registryField(form, "code"));
+    }
+    catch (const RegistryError& e)
+    {
+      response.status = e.status;
+      if (e.status == 403 && std::StringView(e.what()).startsWith("that is not the code"))
+        this.confirmPage(response, name, e.what());
+      else
+        this.page(response, "Not published",
+                  registryConfirmedPage.render({{"title", "Not published"}, {"error", this.error(e.what())}, {"text", ""},
+                                                {"account", this.base + "/account"}}));
+      return;
+    }
+    std::String title = done.startsWith("published ") ? std::String("Published") : std::String("Confirmed");
+    this.page(response, title,
+              registryConfirmedPage.render({{"title", title}, {"error", html::SafeHtml()}, {"text", done},
+                                            {"account", this.base + "/account"}}));
   }
 
   // The sign-in page again, with the page to go back to.

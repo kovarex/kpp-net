@@ -1,7 +1,8 @@
 # registry: kpp.net's registry service
 
-`registry.cgi` takes the releases that maintainers send with `kpp publish --registry https://kpp.net/registry/` and
-writes them into the store, which https://kpp.net/registry/ serves as static files, laid out as kpp's
+`registry.cgi` takes the releases that maintainers send with `kpp publish --registry https://kpp.net/registry/` and,
+once the code it mails their publisher confirms each, writes them into the store, which https://kpp.net/registry/
+serves as static files, laid out as kpp's
 [kppnet/registry/layout.md](https://github.com/kovarex/kpp/blob/master/kppnet/registry/layout.md) says. It is a kpp
 CGI program (the `http` library's `httpCgi`): NFS's Apache runs it for each request, as the web server's user. Builds
 read the store's files directly; only publishing and the accounts go through the program.
@@ -33,13 +34,43 @@ registry.cgi checks:
   version's last revision, unless the release says `breaking`.
 
 Then, under the accounts' `lock` (a directory; one that a killed request left is taken over after ten minutes), it
-writes the archive, its manifest and its signature under `archives/HH/HEX` (once), the library's `index/NAME.json`, a
-new name's `names/NAME.json` and a line of `log/YYYY-MM.jsonl`. The answer is text: 200 and `published zlib 1.3.2#1
-(sha256-tree:...) by kovarex, who owns the name now`, or 400, 403, 405, 409, 413 or 500 and `error: ` with the
-reason, which kpp publish prints.
+keeps the release back in the accounts' `pending/NAME/` and mails a code to the account whose key signed it
+("Confirming a release"). The answer is text: 200 and `kpp.net keeps zlib 1.3.2#2 (sha256-tree:...) back until kovarex
+confirms it with the code kpp.net mailed to kovarex's address: type it on
+https://kpp.net/registry.cgi/account/confirm?name=zlib within 7 days`, with the header `Kpp-Publish: pending`, or 400,
+403, 405, 409, 413, 429 or 500 and `error: ` with the reason, which kpp publish prints.
 
-Not built yet: yanks, owner changes and removals (`kpp yank`, `kpp owner`), and the check of exported names
-(`kpp --exports`).
+Once confirmed, the release goes into the store, checked again (the library's maintainers, its order and the key
+may have changed while it waited): the archive, its manifest and its signature under `archives/HH/HEX` (once), the
+library's `index/NAME.json`, a new name's `names/NAME.json` and a line of `log/YYYY-MM.jsonl`, and the answer is
+`published zlib 1.3.2#2 (sha256-tree:...) by kovarex`, with `, who owns the name now` for a new name.
+
+Not built yet: yanks, owner changes and removals (`kpp yank`, `kpp owner`), the check of exported names
+(`kpp --exports`), and kpp publish asking for the code itself.
+
+## Confirming a release
+
+A key alone publishes nothing: a release waits until the code kpp.net mails to the account whose key signed it
+confirms it, and a library's first release also waits for an admin to approve its name.
+
+- **The code:** 8 digits, mailed when the release arrives, with its name, version, tree hash and the key and
+  computer that signed it. `POST .../publish/confirm` with `name` and `code` (kpp publish's request, once it asks for
+  the code) or the page the mail links to, https://kpp.net/registry.cgi/account/confirm?name=NAME, takes it; the code
+  alone proves the mail, so the page needs no sign-in. Signed in, the account page lists the account's releases that
+  wait, each with a field for its code, and removes one. Five wrong codes remove the release, and one not confirmed
+  within 7 days is removed; kpp publish sends it again. kpp.net mails an account at most 30 codes for releases an
+  hour, and sends at most 60 mails an hour in all, sign-in codes included (`limits.json`).
+- **One release of a library waits at a time:** its publisher's next one replaces it (the earlier code stops
+  working), and another maintainer's is refused until it is published or removed.
+- **A new name:** the first release of a library waits for an admin too (an admin's own new name needs no other).
+  Confirmed by its publisher, it is mailed to the admins; an admin approves or refuses it on the account page or
+  over SSH (`registry.cgi approve NAME`, `refuse NAME`), and its publisher is mailed what became of it. Approved
+  before the code comes, it is published by the code.
+- **When it goes into the store,** the key that signed it must still be its publisher's (removing a key from the
+  account page ends what it signed), the publisher must still maintain the library, and the release must still come
+  after the library's last one; a release that fails these is removed.
+
+The accounts' log has a line for each release sent, confirmed, approved, published and removed (and why).
 
 ## Accounts
 
@@ -75,6 +106,9 @@ They run over SSH, as the site's own user:
 | `registry.cgi init` | makes what is missing: the store's `index/`, `archives/` and `log/`, its `index/config.json` and `.htaccess` (layout.md's), and the accounts' `maintainers/` and `names/` |
 | `registry.cgi maintainer NAME --email EMAIL [--key "ssh-ed25519 AAAA..."] [--admin]` | adds a maintainer, or a key to one: a maintainer has a key for each computer they publish from; one without a key signs in with a code to the email, and kpp login adds their computers' keys |
 | `registry.cgi show NAME` | a maintainer and their keys' fingerprints, or a library's maintainers |
+| `registry.cgi pending` | the releases that wait, each with what it waits for: its publisher's code, an admin's approval of its new name |
+| `registry.cgi approve NAME` | approves the new name a release waits with: published now if its publisher confirmed it, else once they do; mails its publisher |
+| `registry.cgi refuse NAME` | removes the release a new name waits with, and mails its publisher |
 
 The store is `/home/public/registry`, which the web serves, and the accounts are `/home/protected/registry`, which
 scripts reach and the web does not; `KPP_REGISTRY_STORE` and `KPP_REGISTRY_ACCOUNTS` name other directories. `init`
@@ -91,11 +125,12 @@ e2e/run.sh sets its directories up without Linux's setgid bit, as NFS's are.
 
 ## Building and testing
 
-- `kpp --test` here runs its 40 tests ([src/RegistryTests.kpp](src/RegistryTests.kpp)): SHA-512 and Ed25519 against
+- `kpp --test` here runs its 45 tests ([src/RegistryTests.kpp](src/RegistryTests.kpp)): SHA-512 and Ed25519 against
   RFC 8032's vectors and Python's (fixture/vectors.py prints them), the OpenSSH signatures of fixture/signatures/
   (fixture/make.sh makes them, with keys it deletes after), the zip reader against damaged archives, the release's
-  fields, and whole publishes into a temporary store, which must be byte for byte the store that `kpp publish
-  --store` wrote for the same releases (fixture/store/); and the accounts
+  fields, and whole publishes into a temporary store, confirmed with their codes and approved, which must be byte for
+  byte the store that `kpp publish --store` wrote for the same releases (fixture/store/), and what a release that
+  waits goes through (codes, admins, the pages, what ends it, the mail's limits); and the accounts
   ([src/RegistryAccountTests.kpp](src/RegistryAccountTests.kpp)): kpp login's requests and the account pages, with the
   mail kept in an outbox and a clock that the tests move.
 - `kpp --release` builds registry.cgi. kpp.net's is a static FreeBSD 14.3 program, `kpp --target freebsd --release`
@@ -104,6 +139,7 @@ e2e/run.sh sets its directories up without Linux's setgid bit, as NFS's are.
   ([RUNBOOK.md](../RUNBOOK.md), step 7).
 - [e2e/run.sh](e2e/run.sh) `KPP ZLIB MINIZIP`, as root on Linux, runs registry.cgi under an Apache that is set up as
   NFS's: the CGI program runs as the web server's user and the admin's commands as another user of its group. kpp
-  publish sends the zlib and minizip ports to it over HTTPS; then come the refusals, a program built from the
-  registry, kpp update to a new revision, a build into an empty cache and one with the server stopped (12 s). It
+  publish sends the zlib and minizip ports to it over HTTPS, each confirmed with the code its mail holds, minizip a
+  new name that the admin approves with `registry.cgi approve`; then come the refusals, a program built from the
+  registry, kpp update to a new revision, a build into an empty cache and one with the server stopped (15 s). It
   needs kpp 0.2.2260 or later, which publishes over HTTPS.

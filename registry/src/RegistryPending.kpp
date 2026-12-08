@@ -1,0 +1,80 @@
+// A release that kpp.net checked and keeps back until it may be served (README.md, "Confirming a release"): the
+// account whose key signed it confirms it with a code mailed to that account, and a library's first release also waits
+// for an admin's approval of its name. The accounts directory keeps each in pending/NAME/ (one a library): this in
+// pending.json, and the release as kpp publish sent it in release.json, release.zip and release.sig, beside its
+// manifest, release.manifest.
+struct RegistryPending
+{
+  static RegistryPending read(const json::JsonValue& j)
+  {
+    RegistryPending p;
+    p.name = j["name"].asString();
+    p.version = j["version"].asString();
+    p.revision = j["revision"].asInteger();
+    p.tree = j["tree"].asString();
+    p.publisher = j["publisher"].asString();
+    p.key = j["key"].asString();
+    p.computer = j["computer"].asString();
+    p.sent = j["sent"].asString();
+    p.expires = j["expires"].asInteger();
+    p.hash = j["hash"].asString();
+    p.tries = i32(j["tries"].asInteger());
+    p.confirmed = j["confirmed"].asString();
+    p.newName = j["new_name"].asBool();
+    p.approved = j["approved"].asString();
+    return p;
+  }
+
+  json::JsonValue json() const
+  {
+    json::JsonValue j = json::JsonValue::object();
+    j.set("name", this.name);
+    j.set("version", this.version);
+    j.set("revision", this.revision);
+    j.set("tree", this.tree);
+    j.set("publisher", this.publisher);
+    j.set("key", this.key);
+    j.set("computer", this.computer);
+    j.set("sent", this.sent);
+    j.set("expires", this.expires);
+    j.set("hash", this.hash);
+    j.set("tries", i64(this.tries));
+    j.set("confirmed", this.confirmed);
+    j.set("new_name", this.newName);
+    j.set("approved", this.approved);
+    return j;
+  }
+
+  std::String shown() const { return std::toString(this.name, " ", this.version, "#", this.revision); }
+
+  // Whether an admin still has to approve its name: a new library's first release, unless an admin published it.
+  bool waitsForAdmin() const { return this.newName && this.approved.empty(); }
+
+  // What it waits for, as the admin's `registry.cgi pending` and the account pages say it.
+  std::String state() const
+  {
+    std::String waits;
+    if (this.confirmed.empty())
+      waits << "waits for " << this.publisher << "'s code";
+    if (this.waitsForAdmin())
+      waits << (waits.empty() ? "waits for" : " and") << " an admin's approval of the new name " << this.name;
+    return waits;
+  }
+
+  std::String name;      // the library's
+  std::String version;   // 1.3.2
+  i64 revision = 0;
+  std::String tree;      // sha256-tree:...
+  std::String publisher; // the account whose key signed it
+  std::String key;       // that key's fingerprint, SHA256:...
+  std::String computer;  // the computer kpp login named for that key; empty for a key the admin added
+  std::String sent;      // when kpp publish sent it, 2026-12-08T00:10:00Z
+  i64 expires = 0;       // seconds since 1970: unconfirmed then, it is removed
+  std::String hash;      // the code's SHA-256 in hex
+  i32 tries = 0;         // wrong codes; five remove it
+  std::String confirmed; // when its publisher's code confirmed it; empty: not yet
+  bool newName = false;  // its library's first release
+  std::String approved;  // who approved the new name: an admin's account, or "the admin" over SSH; empty: not yet
+};
+
+const i64 REGISTRY_PENDING_SECONDS = 7 * 86400; // how long a release waits for its publisher's code

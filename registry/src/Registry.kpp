@@ -1,7 +1,8 @@
 // kpp.net's registry service, registry.cgi (README.md): maintainers' signed releases into the store, the files
-// https://kpp.net/registry/ serves (kpp's kppnet/registry/layout.md), and who may publish what into the accounts,
-// a directory the web does not serve; the accounts themselves, signed in to with a code emailed to them
-// (RegistrySignIn, RegistryAccountPages).
+// https://kpp.net/registry/ serves (kpp's kppnet/registry/layout.md), once the code mailed to their publisher confirms
+// them (RegistryPublishing); who may publish what, and the releases that wait, into the accounts, a directory the web
+// does not serve; the accounts themselves, signed in to with a code emailed to them (RegistrySignIn,
+// RegistryAccountPages).
 struct Registry
 {
   // The store's and the accounts' directories and the store's config.json and .htaccess, each made where it is
@@ -12,7 +13,7 @@ struct Registry
     std::Vector<std::String> directories;
     for (std::StringView d : {"/index", "/archives", "/log"})
       directories.push_back(this.store + d);
-    for (std::StringView d : {"/maintainers", "/names", "/codes", "/sessions", "/log"})
+    for (std::StringView d : {"/maintainers", "/names", "/codes", "/sessions", "/pending", "/log"})
       directories.push_back(this.accounts + d);
     for (const std::String& directory : directories)
       if (!std::filesystem::is_directory(std::filesystem::path(directory)))
@@ -37,8 +38,9 @@ struct Registry
     return made;
   }
 
-  // The answer to a request: POST .../publish takes a release, POST .../login/code and .../login/key are kpp login's,
-  // .../account and what is under it the account pages; GET of the program itself says what it is.
+  // The answer to a request: POST .../publish takes a release, which waits until POST .../publish/confirm brings its
+  // code; POST .../login/code and .../login/key are kpp login's; .../account and what is under it the account pages;
+  // GET of the program itself says what it is.
   void handle(const http::HttpRequest& request, http::HttpResponse& response)
   {
     response.setHeader("Content-Type", "text/plain; charset=utf-8");
@@ -48,14 +50,26 @@ struct Registry
     std::StringView route = cgi == std::StringView::npos ? path : path.substr(cgi + 4);
     try
     {
-      if (route == "/publish" || route == "/login/code" || route == "/login/key")
+      if (route == "/publish" || route == "/publish/confirm" || route == "/login/code" || route == "/login/key")
       {
         if (request.method != "POST")
           throw RegistryError(405, std::toString(route.substr(1), " takes a POST, as kpp sends it"));
         RegistrySignIn signIn(this);
-        response.body = (route == "/publish" ? this.publish(request)
-                         : route == "/login/code" ? signIn.loginCode(request)
-                                                  : signIn.loginKey(request)) + "\n";
+        RegistryPublishing publishing(this);
+        if (route == "/publish")
+        {
+          // kpp publish prints the answer; the header tells a kpp that asks for the code itself that the release waits.
+          response.body = publishing.upload(request) + "\n";
+          response.setHeader("Kpp-Publish", "pending");
+          return;
+        }
+        if (route == "/publish/confirm")
+        {
+          std::Vector<url::UrlQueryParameter> form = request.form();
+          response.body = publishing.confirm(registryField(form, "name"), registryField(form, "code")) + "\n";
+          return;
+        }
+        response.body = (route == "/login/code" ? signIn.loginCode(request) : signIn.loginKey(request)) + "\n";
         return;
       }
       if (route == "/account" || route.startsWith("/account/"))
@@ -66,8 +80,8 @@ struct Registry
       }
       if (route.empty() || route == "/")
       {
-        response.body = "kpp.net's registry: kpp publish sends a library's releases to publish here, kpp login adds a "
-                        "computer's key to an account (https://github.com/kovarex/kpp-net)\n";
+        response.body = "kpp.net's registry: kpp publish sends a library's releases to publish here, which its publisher's "
+                        "emailed code confirms, kpp login adds a computer's key to an account (https://github.com/kovarex/kpp-net)\n";
         return;
       }
       throw RegistryError(404, std::toString("the registry has no ", route.substr(1), " (it takes publish, login and account)"));
@@ -92,107 +106,6 @@ struct Registry
       response.setHeader("Content-Type", "text/plain; charset=utf-8");
       response.body = std::toString("error: ", e.what(), "\n");
     }
-  }
-
-  // A release from kpp publish (multipart: release, the JSON of its index entry's fields; archive, its zip;
-  // signature, ssh-keygen -Y sign's), checked and written into the store: the archive, its manifest and its
-  // signature, then the index, then the log. Returns what it did; a refusal throws RegistryError.
-  std::String publish(const http::HttpRequest& request)
-  {
-    std::Vector<http::HttpPart> parts = request.multipart();
-    const http::HttpPart* releasePart = registryPart(parts, "release");
-    const http::HttpPart* archivePart = registryPart(parts, "archive");
-    const http::HttpPart* signaturePart = registryPart(parts, "signature");
-    if (!releasePart || !archivePart || !signaturePart)
-      throw RegistryError(400, "a release comes as the parts release, archive and signature, as kpp publish sends it");
-    json::JsonValue sent;
-    json::JsonParseError parseError;
-    if (!json::tryParseJson(releasePart->data, sent, &parseError))
-      throw RegistryError(400, std::toString("the release is not JSON: ", parseError.what()));
-    RegistryRelease release = RegistryRelease::read(sent);
-    SshSignature signature = SshSignature::parse(signaturePart->data);
-    if (!signature.verify("kpp-release", release.signedText()))
-      throw RegistryError(403, std::toString("the signature is not one by ", signature.key.fingerprint(), " over ",
-                                             release.shown(), " (", release.tree, ") in the namespace kpp-release"));
-    RegistryMaintainer maintainer;
-    if (!this.maintainerOf(signature.key, maintainer))
-      throw RegistryError(403, std::toString("the key ", signature.key.fingerprint(), " is no maintainer's on kpp.net"));
-    std::Vector<RegistryFile> files = registryUnzip(archivePart->data, this.limit);
-    registryCheckFiles(files);
-    std::String manifest = registryManifest(files);
-    std::String tree = registryTreeOf(manifest);
-    if (tree != release.tree)
-      throw RegistryError(400, std::toString("the archive's files hash to ", tree, ", and the release is ", release.tree));
-    files.clear();
-
-    if (!registryIsFile(this.store + "/index/config.json"))
-      throw RegistryError(500, std::toString("the store ", this.store, " is not set up: registry.cgi init makes it"));
-    RegistryLock lock(this.accounts + "/lock");
-    RegistryOwners owners;
-    bool known = this.readOwners(release.name, owners);
-    if (known && !owners.maintains(maintainer.name))
-      throw RegistryError(403, std::toString(release.name, " is maintained by ", owners.list(), ", and ", maintainer.name,
-                                             " is not one of them: an owner of it adds maintainers"));
-    if (!known && registryReservedName(release.name))
-      throw RegistryError(403, std::toString(release.name, " is a name no library takes (kpp's, the standard library's or a ",
-                                             "word of the language)"));
-    std::String indexPath = this.store + "/index/" + release.name + ".json";
-    json::JsonValue index = json::JsonValue::object();
-    if (registryIsFile(indexPath))
-    {
-      if (!json::tryParseJson(registryReadFile(indexPath), index) || !index.isObject() || !index.contains("releases") ||
-          !index["releases"].isArray())
-        throw RegistryError(500, std::toString(indexPath, " is not a library's index: the store is damaged"));
-      if (!known)
-        throw RegistryError(500, std::toString("the store has releases of ", release.name,
-                                               ", and the accounts no maintainer of it: the admin sets them"));
-    }
-    else
-    {
-      index.set("name", release.name);
-      index.set("releases", json::JsonValue::array());
-    }
-    this.checkOrder(release, index["releases"]);
-
-    std::String hex = std::String(std::StringView(release.tree).substr(12));
-    std::String relative = std::toString("archives/", std::StringView(hex).substr(0, 2), "/", hex);
-    std::String base = this.store + "/" + relative;
-    if (registryIsFile(base + ".manifest") && registryReadFile(base + ".manifest") != manifest)
-      throw RegistryError(500, std::toString(base, ".manifest is not this release's manifest: the store is damaged"));
-    if (registryIsFile(base + ".sig") && registryReadFile(base + ".sig") != signaturePart->data)
-      throw RegistryError(409, std::toString("the files of ", release.shown(), " are in the store already, signed as another ",
-                                             "release"));
-    if (!registryIsFile(base + ".zip"))
-      registryWriteFile(base + ".zip", archivePart->data);
-    if (!registryIsFile(base + ".manifest"))
-      registryWriteFile(base + ".manifest", manifest);
-    if (!registryIsFile(base + ".sig"))
-      registryWriteFile(base + ".sig", signaturePart->data);
-    std::String archived = registryReadFile(base + ".zip");
-    std::String published = this.now.empty() ? registryUtcNow("%Y-%m-%dT%H:%M:%SZ") : this.now;
-    std::String archiveSha256 = sha256::sha256(archived).hex();
-    json::JsonValue entry =
-      release.entry(relative + ".zip", archiveSha256, i64(archived.size()), published, maintainer.name, relative + ".sig");
-    index.find("releases")->push(entry);
-    registryWriteFile(indexPath, json::writeJsonPretty(index) + "\n");
-    if (!known)
-    {
-      owners.name = release.name;
-      owners.owners.push_back(maintainer.name);
-      owners.maintainers.push_back(maintainer.name);
-      registryWriteFile(this.accounts + "/names/" + release.name + ".json", json::writeJsonPretty(owners.json()) + "\n");
-    }
-    json::JsonValue logged = json::JsonValue::object();
-    logged.set("time", published);
-    logged.set("action", "publish");
-    logged.set("name", release.name);
-    logged.set("version", release.version);
-    logged.set("revision", release.revision);
-    logged.set("tree", release.tree);
-    logged.set("publisher", maintainer.name);
-    registryAppendLine(this.store + "/log/" + std::StringView(published).substr(0, 7) + ".jsonl", registryOneLine(logged));
-    return std::toString("published ", release.shown(), " (", release.tree, ") by ", maintainer.name,
-                         known ? "" : ", who owns the name now");
   }
 
   // A release comes after every one of its library's (kpp publish's rule), and a revision keeps every option of its
@@ -298,6 +211,9 @@ struct Registry
     std::sort(found.begin(), found.end(), [](const RegistryOwners& a, const RegistryOwners& b) { return a.name < b.name; });
     return found;
   }
+
+  // The account page, which mails link to.
+  std::String accountPage() const { return this.site + "/registry.cgi/account"; }
 
   // Seconds since 1970: the clock's, or the tests' clock.
   i64 seconds() const { return this.clock != 0 ? this.clock : i64(time(nullptr)); }
