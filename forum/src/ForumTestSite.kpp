@@ -125,11 +125,12 @@ test ForumConfig forumTestConfig(std::StringView test)
 }
 
 // A connection to the test's database, made empty: the user needs every right on databases whose names start with
-// MARIADB_TEST_DATABASE and an underscore.
+// MARIADB_TEST_DATABASE and an underscore, and MARIADB_TEST_DATABASE itself need not exist (the connection names no
+// database until the test's is made).
 test mariadb::MariaDbConnection forumTestDatabase(const ForumConfig& config)
 {
   mariadb::MariaDbOptions options = config.database;
-  options.database = forumTestEnvironment("MARIADB_TEST_DATABASE");
+  options.database.clear();
   mariadb::MariaDbConnection db = mariadb::MariaDbConnection::connect(options);
   db.query("DROP DATABASE IF EXISTS `", config.database.database, "`");
   db.query("CREATE DATABASE `", config.database.database, "` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
