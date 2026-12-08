@@ -63,7 +63,7 @@ test titlesAndSummaries
 test aLibrarySReleases
 {
   json::JsonValue library = json::parseJson(R"({"name": "x", "releases": [
-    {"version": "1.0.0", "tree": "sha256-tree:aa", "archive": "archives/aa/aa.zip", "kpp": "0.1.0", "published": "2026-11-01T00:00:00Z", "yanked": null},
+    {"version": "1.0.0", "tree": "sha256-tree:aa", "archive": "archives/aa/aa.zip", "kpp": null, "published": "2026-11-01T00:00:00Z", "yanked": null},
     {"version": "1.1.0", "tree": "sha256-tree:bb", "archive": "archives/bb/bb.zip", "kpp": "0.1.0", "published": "2026-11-02T00:00:00Z", "yanked": "broken"}]})");
   check(siteLatestVersion(library) == "1.0.0");
   SiteOptions options;
@@ -71,6 +71,8 @@ test aLibrarySReleases
   std::String table = site.releaseTable(library).str();
   check(table.find("<td>1.1.0</td><td>2026-11-02T00:00:00Z</td><td>0.1.0</td><td><a href=\"https://kpp.net/registry/archives/bb/bb.zip\">archive</a></td>"
                    "<td><code>sha256-tree:bb</code></td><td>broken</td>") != std::String::npos);
+  // A release that names no minimum kpp (kpp publish's "kpp": null) takes any.
+  check(table.find("<td>1.0.0</td><td>2026-11-01T00:00:00Z</td><td>any</td>") != std::String::npos, table);
   // The newest release first.
   check(table.find("1.1.0") < table.find("1.0.0"));
 }
