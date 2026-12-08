@@ -34,7 +34,10 @@ The design is in kpp's
    `KPP_NET_KNOWN_HOSTS`. CI publishes kpp's packages and the SDL3 mirror from then on.
 4. **The site's pages** come with registry.cgi in kpp-net's release (kppsite's pages of kpp's
    repository), so step 7's `sh /home/protected/kpp-deploy.sh` puts them into `/home/public/`, beside
-   `registry/`.
+   `registry/`. So does `libraries/.htaccess`, which sends https://kpp.net/libraries/ and the pages of
+   the store's libraries to registry.cgi, which makes them from the store (registry/README.md,
+   "Library pages"): nothing to set up. After a deploy, https://kpp.net/libraries/ lists zlib and
+   minizip beside kpp's own libraries.
 
 Then steps 3 to 6 (repositories, mirror, the switch of pushes, backups), when the coordinator
 schedules them.

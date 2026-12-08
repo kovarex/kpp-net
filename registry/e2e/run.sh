@@ -5,15 +5,17 @@
 # commands as another user in that user's group. kpp publish sends the zlib and minizip ports to it over https, signed
 # by maintainers the admin added, and each waits until the code mailed to its publisher confirms it (kpp publish's
 # request, or the page the mail links to); minizip, a new name of a maintainer who is no admin, also waits for the
-# admin's `registry.cgi approve`. A program builds from the registry, kpp downloading the releases, moves to a new
-# release with kpp update, and builds again from kpp's cache with the server stopped. The accounts: a code mailed by a
-# stand-in sendmail signs in on the account pages, and kpp login's two requests add a computer's key.
+# admin's `registry.cgi approve`. The library pages: the site's libraries/.htaccess (public/) sends the list and the
+# store's libraries' pages to registry.cgi, and kppsite's files there stay files. A program builds from the registry,
+# kpp downloading the releases, moves to a new release with kpp update, and builds again from kpp's cache with the
+# server stopped. The accounts: a code mailed by a stand-in sendmail signs in on the account pages, and kpp login's two
+# requests add a computer's key.
 #
 # usage: e2e/run.sh KPP ZLIB MINIZIP
 #   As root on Linux (it adds the user kppadmin), with Debian's or Ubuntu's apache2, openssl, curl and ssh-keygen. KPP
-#   builds registry.cgi, publishes and builds the program (with https registries: kpp 0.2.2260 or later); ZLIB and
-#   MINIZIP are checkouts of github.com/kovarex/kpp-zlib and kpp-minizip, copied, never changed. Apache listens on
-#   PORT (8443); KEEP=1 keeps the work directory.
+#   builds registry.cgi, publishes and builds the program (kpp 0.2.2294 or later, which registry.cgi's build asks
+#   for); ZLIB and MINIZIP are checkouts of github.com/kovarex/kpp-zlib and kpp-minizip, copied, never changed. Apache
+#   listens on PORT (8443); KEEP=1 keeps the work directory.
 set -eu
 if [ $# -ne 3 ]; then
   sed -n '12,16p' "$0" >&2
@@ -140,6 +142,18 @@ mkdir -p "$home/public" "$home/protected"
 chown "$admin:$admin" "$home/public" "$home/protected"
 (cd "$here/.." && "$kpp" --no-server --release >"$work/out" 2>&1) || fail "registry.cgi's build: $(cat "$work/out")"
 install -o "$admin" -g "$admin" -m 755 "$here/../build/release/registry" "$home/public/registry.cgi"
+# The site's libraries/ as kpp-deploy.sh leaves it, the admin's: the .htaccess of public/, and in place of kppsite's
+# files (kpp.json, the page of each of kpp's own libraries, a document's page) ones like them. kpp-deploy.sh deletes
+# nothing, so a list and a search.json that kppsite wrote before --registry-cgi stay beside them: the .htaccess hides
+# them.
+install -d -o "$admin" -g "$admin" -m 755 "$home/public/libraries"
+install -o "$admin" -g "$admin" -m 644 "$here/../public/libraries/.htaccess" "$home/public/libraries/.htaccess"
+echo '{"libraries": [{"name": "json", "summary": "JSON for kpp", "page": "json.html"}]}' >"$home/public/libraries/kpp.json"
+echo '<p>kppsite: json</p>' >"$home/public/libraries/json.html"
+echo '<p>kppsite: targets</p>' >"$home/public/libraries/targets.html"
+echo '<p>kppsite: an old list</p>' >"$home/public/libraries/index.html"
+echo '[{"name": "json"}]' >"$home/public/libraries/search.json"
+chown "$admin:$admin" "$home/public/libraries/"*
 
 step "the admin's commands, as RUNBOOK.md has them"
 # The two directories the web server's user writes in, of its group. NFS's storage gives a new file its maker's group,
@@ -206,6 +220,7 @@ LoadModule cgid_module $modules/mod_cgid.so
 LoadModule env_module $modules/mod_env.so
 LoadModule headers_module $modules/mod_headers.so
 LoadModule ssl_module $modules/mod_ssl.so
+LoadModule rewrite_module $modules/mod_rewrite.so
 TypesConfig /etc/mime.types
 SSLEngine on
 SSLCertificateFile $work/tls/cert.pem
@@ -216,13 +231,15 @@ DocumentRoot $home/public
   Require all denied
 </Directory>
 <Directory $home/public>
-  Options Indexes ExecCGI
+  # (NFS's Apache runs an .htaccess's RewriteRule, which needs FollowSymLinks or SymLinksIfOwnerMatch)
+  Options Indexes ExecCGI FollowSymLinks
   AddHandler cgi-script .cgi
   AllowOverride All
   Require all granted
 </Directory>
 SetEnv KPP_REGISTRY_STORE $home/public/registry
 SetEnv KPP_REGISTRY_ACCOUNTS $home/protected/registry
+SetEnv KPP_REGISTRY_LIBRARIES $home/public/libraries
 SetEnv KPP_REGISTRY_SITE $url
 SetEnv KPP_REGISTRY_SENDMAIL $work/sendmail
 EOF
@@ -337,6 +354,41 @@ done
 [ "$(stat -c %U:%G:%a "$home/protected/registry/names/minizip.json")" = "$admin:$web:664" ] ||
   fail "names/minizip.json is $(stat -c %U:%G:%a "$home/protected/registry/names/minizip.json"), not $admin:$web:664"
 
+step "the library pages: the list and the store's libraries' pages are registry.cgi's, kppsite's files stay files"
+get 200 libraries/
+has '<tr><td><a href="/libraries/json.html">json</a></td><td>comes with kpp</td><td>JSON for kpp</td></tr>' "$work/body"
+has "<tr><td><a href=\"/libraries/minizip.html\">minizip</a></td><td>2021.5.26#$mr</td>" "$work/body"
+has "<tr><td><a href=\"/libraries/zlib.html\">zlib</a></td><td>1.3.2#$zr</td>" "$work/body"
+grep -q -i '^cache-control: public, max-age=60' "$work/headers" || fail "the list's headers: $(cat "$work/headers")"
+cp "$work/body" "$work/list.html"
+get 200 libraries/index.html
+cmp -s "$work/body" "$work/list.html" || fail "libraries/index.html is not libraries/"
+get 200 libraries/search.json
+python3 -I -c 'import json, sys
+names = [l["name"] for l in json.load(open(sys.argv[1]))]
+sys.exit(0 if names == ["json", "minizip", "zlib"] else 1)' "$work/body" || fail "libraries/search.json: $(cat "$work/body")"
+get 200 libraries/zlib.html
+has "<h1>zlib</h1>" "$work/body"
+has '<pre><code>project.use("zlib", "1.3.2");</code></pre>' "$work/body"
+has "<tr><td>1.3.2#$zr</td>" "$work/body"
+has "<tr><th>Maintainers</th><td>alice (owner)</td></tr>" "$work/body"
+has '<section class="readme">' "$work/body"
+has '<h1 id="zlib-for-kpp">zlib for kpp</h1>' "$work/body"
+has '<a href="https://github.com/kovarex/kpp-zlib/blob/HEAD/LICENSE" rel="nofollow">LICENSE</a>' "$work/body"
+get 200 libraries/minizip.html
+has '<tr><th>Uses</th><td><a href="/libraries/zlib.html">zlib</a>' "$work/body"
+has "<tr><th>Maintainers</th><td>bob (owner)</td></tr>" "$work/body"
+get 200 libraries/json.html
+has "kppsite: json" "$work/body"
+get 200 libraries/targets.html
+has "kppsite: targets" "$work/body"
+get 404 libraries/nothing.html
+has "<h1>No library nothing</h1>" "$work/body"
+get 302 registry.cgi/libraries/json.html
+grep -q -i '^location: /libraries/json.html' "$work/headers" || fail "registry.cgi/libraries/json.html went to $(grep -i '^location:' "$work/headers")"
+get 200 registry.cgi/libraries/zlib.html
+has "<h1>zlib</h1>" "$work/body"
+
 step "accounts: alice signs in on the site with a code from her mail"
 get 200 registry.cgi/account
 has "Email me a code" "$work/body"
@@ -410,6 +462,8 @@ get 200 registry.cgi/account/confirm -H "Origin: $url" --data-urlencode name=zli
 has "<h1>Published</h1>" "$work/body"
 has "published zlib 1.3.2#$((zr + 1)) (sha256-tree:" "$work/body"
 has "by alice" "$work/body"
+get 200 libraries/zlib.html
+has "<tr><td>1.3.2#$((zr + 1))</td>" "$work/body"
 (cd "$work/app" && KPP_LIBRARY_CACHE="$work/cache" "$kpp" update) >"$work/out" 2>&1 || fail "kpp update: $(cat "$work/out")"
 locks "$work/app/build.lock" zlib "1.3.2#$((zr + 1))"
 (cd "$work/app" && KPP_LIBRARY_CACHE="$work/cache" "$kpp" --no-server) >"$work/out" 2>&1 ||
