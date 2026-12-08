@@ -26,6 +26,12 @@ i32 main(i32 argc, char** argv)
     // A body larger than a release's files and their zip could be is refused before it is read.
     if (const char* length = std::getenv("CONTENT_LENGTH"); length && registryTooLong(length, 2 * registry.limit))
     {
+      // The body is read to its end and dropped first: Apache's mod_cgid loses an answer written before the program read
+      // what it was sent (AH02651, then an empty reply), and it reads the whole body from the client anyway.
+      char buffer[65536];
+      usize n = 1;
+      while (n > 0)
+        n = fread(buffer, 1, 65536, stdin);
       http::HttpResponse refused;
       refused.status = 413;
       refused.setHeader("Content-Type", "text/plain; charset=utf-8");
