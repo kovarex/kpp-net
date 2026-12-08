@@ -51,6 +51,9 @@ suite Text
     check(forumPageCount(0, 25) == 1);
     check(forumPageCount(25, 25) == 1);
     check(forumPageCount(26, 25) == 2);
+    check(forumCount(1, "post") == "1 post");
+    check(forumCount(0, "post") == "0 posts");
+    check(forumCount(2, "topic") == "2 topics");
   }
 
   test Utf8

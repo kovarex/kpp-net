@@ -157,7 +157,10 @@ struct Forum
       markRead = forumAction.render(
         {{"action", this.link("/read")}, {"form", this.visitor.form}, {"what", "read"}, {"text", "Mark everything read"}});
     this.page(response, "", this.crumbs(),
-              forumIndexPage.render({{"categories", categories}, {"markRead", markRead}, {"topics", topics}, {"posts", posts},
+              forumIndexPage.render({{"categories", categories},
+                                     {"markRead", markRead},
+                                     {"topics", forumCount(topics, "topic")},
+                                     {"posts", forumCount(posts, "post")},
                                      {"feed", this.link("/feed.atom")}}));
   }
 
@@ -302,7 +305,7 @@ struct Forum
                                  {"authorLink", this.userLink(p.author)},
                                  {"author", p.author},
                                  {"role", role},
-                                 {"authorPosts", p.authorPosts},
+                                 {"authorPosts", forumCount(p.authorPosts, "post")},
                                  {"link", link},
                                  {"iso", forumIsoTime(p.created)},
                                  {"time", forumShownTime(p.created)},
@@ -668,7 +671,7 @@ struct Forum
                                     {"role", role},
                                     {"iso", forumIsoTime(member.joined)},
                                     {"joined", forumShownTime(member.joined)},
-                                    {"posts", member.posts},
+                                    {"posts", forumCount(member.posts, "post")},
                                     {"moderation", moderation},
                                     {"recent", items.empty() ? forumNoneLine.render({{"text", "No posts yet."}})
                                                              : forumResultList.render({{"items", items}})}}));

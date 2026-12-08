@@ -127,7 +127,7 @@ i32 forumCommand(const ForumConfig& config, const std::Vector<std::String>& args
   {
     for (const ForumBoard& b : data.boards())
       std::println("board ", b.id, " in category ", b.category, " (", b.categoryName, "): ", b.name, b.locked ? " (locked)" : "",
-                   ", ", b.topics, " topics, ", b.posts, " posts");
+                   ", ", forumCount(b.topics, "topic"), ", ", forumCount(b.posts, "post"));
     return 0;
   }
   if (command == "moderator" && (args.size() == 2 || (args.size() == 3 && args[2] == "--remove")))

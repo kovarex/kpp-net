@@ -27,7 +27,7 @@ constexpr html::HtmlTemplate forumModerationLink{R"( · <a href="{{link}}">Moder
 constexpr html::HtmlTemplate forumSignedOut{R"(<a href="{{link}}">Sign in</a> to post)"};
 
 constexpr html::HtmlTemplate forumIndexPage{R"(<h1>kpp.net forum</h1>
-{{categories}}<div class="actions">{{markRead}}<p class="stats">{{topics}} topics, {{posts}} posts. The latest posts as an <a href="{{feed}}">Atom feed</a>.</p></div>
+{{categories}}<div class="actions">{{markRead}}<p class="stats">{{topics}}, {{posts}}. The latest posts as an <a href="{{feed}}">Atom feed</a>.</p></div>
 )"};
 
 constexpr html::HtmlTemplate forumCategory{R"(<table class="boards">
@@ -89,7 +89,7 @@ constexpr html::HtmlTemplate forumTopicModeration{R"(<form class="moderation" me
 constexpr html::HtmlTemplate forumBoardOption{R"(<option value="{{id}}" ?selected="{{selected}}">{{name}}</option>)"};
 
 constexpr html::HtmlTemplate forumPostView{R"(<article class="post" id="{{anchor}}">
-<div class="author"><a href="{{authorLink}}">{{author}}</a>{{role}}<br><span class="posts">{{authorPosts}} posts</span></div>
+<div class="author"><a href="{{authorLink}}">{{author}}</a>{{role}}<br><span class="posts">{{authorPosts}}</span></div>
 <div class="message">
 <p class="meta"><a href="{{link}}"><time datetime="{{iso}}">{{time}}</time></a>{{notes}}</p>
 <div class="body">
@@ -174,7 +174,7 @@ constexpr html::HtmlTemplate forumNoneLine{R"(<p class="none">{{text}}</p>
 )"};
 
 constexpr html::HtmlTemplate forumUserPage{R"(<h1>{{name}}</h1>
-<p>{{role}}Joined <time datetime="{{iso}}">{{joined}}</time>, {{posts}} posts.</p>
+<p>{{role}}Joined <time datetime="{{iso}}">{{joined}}</time>, {{posts}}.</p>
 {{moderation}}<h2>Recent posts</h2>
 {{recent}})"};
 

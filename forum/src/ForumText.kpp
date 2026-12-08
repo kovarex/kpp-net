@@ -24,6 +24,9 @@ bool forumAccountName(std::StringView name)
   return true;
 }
 
+// A count of things, as a page says it: "1 post", "2 posts", "0 posts".
+std::String forumCount(i64 count, std::StringView thing) { return std::toString(count, " ", thing, count == 1 ? "" : "s"); }
+
 // A number in a path or a form (/forum/t/12): 1 to 15 digits, not starting with 0; 0 for anything else.
 i64 forumId(std::StringView text)
 {
