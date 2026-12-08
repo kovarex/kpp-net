@@ -32,8 +32,9 @@ The design is in kpp's
 3. **CI's key for publishing**: step 8 below. It sets the secret `KPP_NET_SSH_KEY` and the
    variables `KPP_NET_SSH` (`kpp_kovarex@ssh.<host>.nearlyfreespeech.net`) and
    `KPP_NET_KNOWN_HOSTS`. CI publishes kpp's packages and the SDL3 mirror from then on.
-4. **The first static upload**, once G's site generator produces pages. It goes to
-   `/home/public/` over SSH (step 7 creates `registry/` beside it).
+4. **The site's pages** come with registry.cgi in kpp-net's release (kppsite's pages of kpp's
+   repository), so step 7's `sh /home/protected/kpp-deploy.sh` puts them into `/home/public/`, beside
+   `registry/`.
 
 Then steps 3 to 6 (repositories, mirror, the switch of pushes, backups), when the coordinator
 schedules them.
@@ -121,8 +122,9 @@ computer you publish from, kpp 0.2.2260 or later, which publishes over HTTPS (`k
 the version; `kpp --help` shows `kpp publish (--registry URL | --store DIR)`).
 
 Nothing is built on kpp.net: kpp does not run on FreeBSD, it only builds for it. kpp-net's CI builds
-registry.cgi for FreeBSD 14.3 from every master that passes, installs it in a FreeBSD VM with kpp's
-deploy script, and publishes it as the GitHub release `kpp-net-<run>` (`kpp-net-site.tar.gz`).
+registry.cgi for FreeBSD 14.3 from every master that passes, packs it with the site's pages (kppsite's,
+of kpp's repository at the release CI builds with), installs that in a FreeBSD VM with kpp's deploy
+script, and publishes it as the GitHub release `kpp-net-<run>` (`kpp-net-site.tar.gz`).
 kpp's [tools/deploy/kpp-deploy.sh](https://github.com/kovarex/kpp/blob/master/tools/deploy/kpp-deploy.sh),
 run by hand on kpp.net, installs it, as on gorating.com (kpp's docs/build.md, "Deploying a kpp web
 app").
