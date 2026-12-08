@@ -1,0 +1,688 @@
+// The forum's tests (README.md, "Building and testing"): its rules for text, the posts' HTML, the sessions it reads
+// and its feed without a database; then its pages, forms and mails against a MariaDB server, when MARIADB_TEST_PORT
+// names one on 127.0.0.1 (ForumTestSite), each test in a database of its own.
+
+test bool forumTestHas(std::StringView text, std::StringView part) { return text.find(part) != std::StringView::npos; }
+
+// The message of the ForumError the function throws, "" for none.
+test std::String forumTestRefusal(const std::Function<void()>& run)
+{
+  try
+  {
+    run();
+  }
+  catch (const ForumError& e)
+  {
+    return std::String(std::StringView(e.what()));
+  }
+  return std::String();
+}
+
+suite Text
+{
+  test Titles
+  {
+    check(forumTitle("  Hello\tworld\r\n") == "Hello world");
+    check(forumTitle("Čeština a 日本語") == "Čeština a 日本語");
+    check(forumTitle(std::String(200, 'x')).size() == 200);
+    check(forumTestHas(forumTestRefusal([] { (void)forumTitle(" \t "); }), "needs a title"));
+    check(forumTestHas(forumTestRefusal([] { (void)forumTitle(std::String(201, 'x')); }), "at most 200 bytes"));
+    check(forumTestHas(forumTestRefusal([] { (void)forumTitle("a\xff"); }), "not UTF-8"));
+  }
+
+  test Bodies
+  {
+    check(forumBody("one\r\ntwo\rthree\nfour \n\n") == "one\ntwo\nthree\nfour");
+    check(forumBody(std::String("a\0b", 3)) == "ab");
+    check(forumBody("\n  indented") == "\n  indented");
+    check(forumTestHas(forumTestRefusal([] { (void)forumBody(" \r\n\t"); }), "empty"));
+    check(forumTestHas(forumTestRefusal([] { (void)forumBody(std::String(60001, 'x')); }), "at most 60,000 bytes"));
+    check(forumTestHas(forumTestRefusal([] { (void)forumBody("\xc0\x80"); }), "not UTF-8"));
+  }
+
+  test Numbers
+  {
+    check(forumId("12") == 12);
+    check(forumId("999999999999999") == 999999999999999);
+    for (std::StringView bad : {"", "0", "012", "12a", "-1", "1234567890123456"})
+      check(forumId(bad) == 0, bad);
+    check(forumInteger(std::Optional<std::String>("-42")) == -42);
+    check(forumInteger(std::Optional<std::String>()) == 0);
+    check(forumPageCount(0, 25) == 1);
+    check(forumPageCount(25, 25) == 1);
+    check(forumPageCount(26, 25) == 2);
+    check(forumCount(1, "post") == "1 post");
+    check(forumCount(0, "post") == "0 posts");
+    check(forumCount(2, "topic") == "2 topics");
+  }
+
+  test Utf8
+  {
+    check(forumUtf8("ascii, é, 日本, 😀"));
+    for (std::StringView bad : {"\xc0\x80", "\xc3", "\xe6\x97", "\xf5\x80\x80\x80", "\x80", "a\xffz"})
+      check(!forumUtf8(bad), bad);
+    check(forumCut("aé", 2) == "a");
+    check(forumCut("aé", 3) == "aé");
+    check(forumCut("日本", 4) == "日");
+  }
+
+  test Snippets
+  {
+    check(forumSnippet("a\n\n  b\tc  ", 50) == "a b c");
+    std::String cut = forumSnippet(std::String(300, 'y'), 200);
+    check(cut.size() == 203 && cut.endsWith("..."), cut.size());
+  }
+
+  test Paths
+  {
+    std::Vector<std::String> parts = forumPathParts("/t/12/reply");
+    check(parts.size() == 3 && parts[0] == "t" && parts[1] == "12" && parts[2] == "reply");
+    check(forumPathParts("/").empty());
+    std::Vector<std::String> loose = forumPathParts("//b//3/");
+    check(loose.size() == 2 && loose[0] == "b" && loose[1] == "3");
+  }
+
+  test Accounts
+  {
+    check(forumAccountName("kovarex"));
+    check(forumAccountName("a-b_9"));
+    for (std::StringView bad :
+         {"", "a", "Kovarex", "9lives", "-x", "a b", "a/b", "a.b", "abcdefghijabcdefghijabcdefghijabcdefghij"})
+      check(!forumAccountName(bad), bad);
+    check(forumMailAddress("someone@example.com"));
+    for (std::StringView bad : {"someone", "@example.com", "a@b@c", "a b@c.d", "a@b.c\nBcc: x@y.z", "<a@b.c>"})
+      check(!forumMailAddress(bad), bad);
+    check(forumPlainWord("/usr/sbin/sendmail"));
+    check(!forumPlainWord("/usr/bin/sendmail; rm -rf /"));
+  }
+}
+
+suite Mail
+{
+  test Subjects
+  {
+    check(forumMailHeaderText("Re: plain ASCII") == "Re: plain ASCII");
+    std::String encoded = forumMailHeaderText("Re: čau");
+    check(encoded == std::toString("=?UTF-8?B?", base64::base64Encode("Re: čau"), "?="), encoded);
+    check(forumMailHeaderText("=?x?") != "=?x?");
+    std::String title = "Re: ";
+    for (i32 i = 0; i < 40; ++i)
+      title << "日本";
+    std::String folded = forumMailHeaderText(title);
+    std::String decoded;
+    std::StringView rest = folded;
+    i32 words = 0;
+    while (!rest.empty())
+    {
+      u64 end = rest.find("\n ");
+      std::StringView word = end == std::StringView::npos ? rest : rest.substr(0, end);
+      check(word.size() <= 75 && word.startsWith("=?UTF-8?B?") && word.endsWith("?="), word);
+      std::String text = base64::base64Decode(word.substr(10, word.size() - 12));
+      check(forumUtf8(text), "a word cut a character");
+      decoded << text;
+      ++words;
+      rest = end == std::StringView::npos ? std::StringView() : rest.substr(end + 2);
+    }
+    check(decoded == title);
+    check(words == 6, words);
+  }
+
+  test Messages
+  {
+    ForumMail mail;
+    mail.to = "bob@fixture.test";
+    mail.subject = "Re: a topic";
+    mail.text = "alice replied.\n";
+    std::String message = mail.message("forum@kpp.net", "Tue, 08 Dec 2026 00:00:00 +0000");
+    check(message.startsWith("From: kpp.net forum <forum@kpp.net>\nTo: bob@fixture.test\nSubject: Re: a topic\n"), message);
+    check(forumTestHas(message, "\nContent-Type: text/plain; charset=utf-8\n"), message);
+    check(forumTestHas(message, "\nAuto-Submitted: auto-generated\n\nalice replied.\n"), message);
+  }
+}
+
+suite Posts
+{
+  // Markdown as posts write it, with the HTML a visitor could put in it written as text.
+  test HtmlIsSafe
+  {
+    std::String html =
+      forumPostHtml("Hi <script>alert(1)</script> <img src=x onerror=alert(1)>\n\n<iframe src=\"https://e.test\"></iframe>\n")
+        .str();
+    check(!forumTestHas(html, "<script") && !forumTestHas(html, "<img") && !forumTestHas(html, "<iframe"), html);
+    check(forumTestHas(html, "&lt;script&gt;alert(1)&lt;/script&gt;"), html);
+    std::String links =
+      forumPostHtml("[a](javascript:alert(1)) [b](JavaScript:x) [c](https://kpp.net/x) [d](/forum/p/1) [e](data:text/html,x)")
+        .str();
+    check(forumTestHas(links, "<a href=\"\" rel=\"nofollow ugc\">a</a>"), links);
+    check(forumTestHas(links, "<a href=\"\" rel=\"nofollow ugc\">b</a>"), links);
+    check(forumTestHas(links, "<a href=\"https://kpp.net/x\" rel=\"nofollow ugc\">c</a>"), links);
+    check(forumTestHas(links, "<a href=\"/forum/p/1\" rel=\"nofollow ugc\">d</a>"), links);
+    check(forumTestHas(links, "<a href=\"\" rel=\"nofollow ugc\">e</a>"), links);
+    check(!forumTestHas(links, "javascript"), links);
+    std::String table = forumPostHtml("| a | b |\n|---|---|\n| 1 | 2 |\n").str();
+    check(forumTestHas(table, "<table>") && forumTestHas(table, "<td>2</td>"), table);
+    std::String code = forumPostHtml("```kpp\nif (a < b) {}\n```\n").str();
+    check(forumTestHas(code, "<pre><code class=\"language-kpp\">if (a &lt; b) {}\n</code></pre>"), code);
+  }
+}
+
+// registry.cgi's sessions as the forum reads them.
+suite Sessions
+{
+  ForumConfig accounts(std::StringView test)
+  {
+    ForumConfig config;
+    config.accounts =
+      (std::filesystem::temp_directory_path() / std::filesystem::path(std::toString("kpp-forum-", test))).string();
+    std::filesystem::remove_all(std::filesystem::path(config.accounts));
+    std::filesystem::create_directories(std::filesystem::path(config.accounts) / std::filesystem::path("sessions"));
+    std::filesystem::create_directories(std::filesystem::path(config.accounts) / std::filesystem::path("maintainers"));
+    return config;
+  }
+
+  void session(const ForumConfig& config, std::StringView token, std::StringView text)
+  {
+    forumTestWrite(std::toString(config.accounts, "/sessions/", sha256::sha256(token).hex(), ".json"), text);
+  }
+
+  http::HttpRequest withCookie(std::StringView cookie)
+  {
+    http::HttpRequest request;
+    http::HttpHeader header;
+    header.name = "cookie";
+    header.value = std::String(cookie);
+    request.headers.push_back(header);
+    return request;
+  }
+
+  test ReadsTheAccountsSessions
+  {
+    ForumConfig config = accounts("sessions");
+    std::String token(64, 'a');
+    std::String form(64, 'f');
+    session(config, token, std::toString("{\"name\":\"alice\",\"expires\":", forumNow() + 600, ",\"form\":\"", form, "\"}"));
+    ForumVisitor visitor;
+    require(forumSession(config, withCookie(std::toString("session=", token)), visitor));
+    check(visitor.name == "alice" && visitor.form == form);
+    std::String old(64, 'b');
+    session(config, old, std::toString("{\"name\":\"alice\",\"expires\":", forumNow() - 1, ",\"form\":\"", form, "\"}"));
+    std::String odd(64, 'c');
+    session(config, odd, std::toString("{\"name\":\"Not A Name\",\"expires\":", forumNow() + 600, ",\"form\":\"", form, "\"}"));
+    std::String broken(64, 'd');
+    session(config, broken, "{\"name\":");
+    for (std::String cookie : {std::toString("session=", old), std::toString("session=", odd), std::toString("session=", broken),
+                               std::toString("session=", std::String(64, 'e')), std::String("session=../../etc/passwd"),
+                               std::toString("session=", std::String(64, 'A')), std::String("other=1")})
+    {
+      ForumVisitor nobody;
+      check(!forumSession(config, withCookie(cookie), nobody) && nobody.name.empty(), cookie);
+    }
+  }
+
+  test ReadsAnAccountsEmail
+  {
+    ForumConfig config = accounts("email");
+    forumTestWrite(std::toString(config.accounts, "/maintainers/alice.json"),
+                   "{\"name\":\"alice\",\"email\":\"alice@fixture.test\",\"keys\":[]}");
+    forumTestWrite(std::toString(config.accounts, "/maintainers/bob.json"), "{\"name\":\"bob\",\"email\":\"bob@x\\nBcc: y@z\"}");
+    check(forumAccountEmail(config, "alice") == "alice@fixture.test");
+    check(forumAccountEmail(config, "bob").empty());
+    check(forumAccountEmail(config, "carol").empty());
+    check(forumAccountEmail(config, "../alice").empty());
+  }
+}
+
+suite Configuration
+{
+  test ReadsTheFile
+  {
+    json::JsonValue j = json::parseJson(R"({"database": {"host": "kppnet.db", "port": 3307, "user": "forum", "password": "secret",
+      "name": "kppnet"}, "site": "https://kpp.net", "mailsPerHour": 10})");
+    ForumConfig config = ForumConfig::read(j);
+    check(config.database.host == "kppnet.db" && config.database.port == 3307 && config.database.user == "forum");
+    check(config.database.password == "secret" && config.database.database == "kppnet");
+    check(config.mailsPerHour == 10 && config.secondsBetweenPosts == 15 && config.base == "/forum");
+    check(config.accounts == "/home/protected/registry" && config.sendmail == "/usr/bin/sendmail");
+    json::JsonValue unsafe = json::parseJson(R"({"sendmail": "/usr/bin/sendmail -t; rm x"})");
+    check(forumTestHas(forumTestRefusal([&unsafe] { (void)ForumConfig::read(unsafe); }), "sendmail and mailFrom"));
+  }
+}
+
+suite Feed
+{
+  test WritesAtom
+  {
+    ForumConfig config;
+    ForumPostLink post;
+    post.post = 7;
+    post.topic = 3;
+    post.title = "Templates & <friends>";
+    post.author = "alice";
+    post.time = "2026-12-08 00:15:03";
+    post.body = "Hi <b>there</b>, **bold**";
+    std::String feed = forumFeed(config, {post});
+    check(feed.startsWith("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<feed xmlns=\"http://www.w3.org/2005/Atom\">"), feed);
+    check(forumTestHas(feed, "<updated>2026-12-08T00:15:03Z</updated>"), feed);
+    check(forumTestHas(feed, "<title>Templates &amp; &lt;friends&gt;</title>"), feed);
+    check(forumTestHas(feed, "<link href=\"https://kpp.net/forum/p/7\"/>"), feed);
+    check(forumTestHas(feed, "<content type=\"html\">&lt;p&gt;Hi &amp;lt;b&amp;gt;there&amp;lt;/b&amp;gt;, "
+                             "&lt;strong&gt;bold&lt;/strong&gt;&lt;/p&gt;"),
+          feed);
+    check(!forumTestHas(feed, "<b>"), feed);
+  }
+}
+
+// The pages against MariaDB: each test makes its own forum (ForumTestSite), with accounts of fixture.test.
+suite Pages
+{
+  test TheDatabaseTestsRun
+  {
+    if (!ForumTestSite::available())
+      std::println("skipped: MARIADB_TEST_PORT is not set, so the forum's pages were not tested (README.md)");
+  }
+
+  test IndexAndBoards
+  {
+    if (!ForumTestSite::available())
+      return;
+    ForumTestSite site("index");
+    http::HttpResponse index = site.get("/forum/");
+    check(index.status == 200, index.body);
+    check(forumTestHas(index.body, "<a class=\"board\" href=\"/forum/b/2\">General</a>"), index.body);
+    check(forumTestHas(index.body, "<a href=\"/registry.cgi/account?return=%2Fforum%2F\">Sign in</a>"), index.body);
+    check(*index.header("content-security-policy") == FORUM_CSP);
+    check(*index.header("x-frame-options") == "DENY");
+    http::HttpResponse board = site.get("/forum/b/2");
+    check(board.status == 200 && forumTestHas(board.body, "No topics yet."), board.body);
+    check(forumTestHas(board.body, "Sign in to start a topic"), board.body);
+    for (std::StringView missing : {"/forum/b/99", "/forum/b/0", "/forum/b/x", "/forum/t/1", "/forum/p/1", "/forum/u/nobody",
+                                    "/forum/x", "/forumx", "/other"})
+      check(site.get(missing).status == 404, missing);
+    http::HttpResponse bare = site.get("/forum");
+    check(bare.status == 301 && *bare.header("location") == "/forum/");
+    http::HttpRequest put = forumTestRequest("PUT", "/forum/", "", "");
+    check(site.send(put).status == 405);
+  }
+
+  // A new account's first topic waits for a moderator: its author sees it, no one else, until it is approved; their
+  // next posts need no approval.
+  test NewAccountsWaitForApproval
+  {
+    if (!ForumTestSite::available())
+      return;
+    ForumTestSite site("approval");
+    site.account("alice");
+    site.moderator("mod");
+    i64 topic = site.madeAt(site.post("/forum/b/2/new", "alice", {"title", "Hello", "body", "My first post."}), "/forum/t/");
+    check(site.get(std::toString("/forum/t/", topic)).status == 404);
+    http::HttpResponse own = site.get(std::toString("/forum/t/", topic), "alice");
+    check(own.status == 200 && forumTestHas(own.body, "waits for a moderator&#39;s approval"), own.body);
+    check(forumTestHas(site.get("/forum/b/2", "alice").body, "waiting for approval"));
+    check(forumTestHas(site.get("/forum/b/2").body, "No topics yet."));
+    http::HttpResponse queue = site.get("/forum/moderate", "mod");
+    check(forumTestHas(queue.body, "My first post.") && forumTestHas(queue.body, "Moderation (1)"), queue.body);
+    check(site.get("/forum/moderate", "alice").status == 403);
+    i64 post = site.count(std::toString("SELECT first_post_id FROM forum_topic WHERE id = ", topic));
+    check(site.post(std::toString("/forum/p/", post, "/moderate"), "alice", {"do", "approve"}).status == 403);
+    check(site.post(std::toString("/forum/p/", post, "/moderate"), "mod", {"do", "approve"}).status == 303);
+    http::HttpResponse seen = site.get(std::toString("/forum/t/", topic));
+    check(seen.status == 200 && forumTestHas(seen.body, "My first post.") && !forumTestHas(seen.body, "waits"), seen.body);
+    http::HttpResponse index = site.get("/forum/");
+    check(forumTestHas(index.body, "<td class=\"count\">1</td><td class=\"count\">1</td>"), index.body);
+    check(forumTestHas(site.get("/forum/moderate", "mod").body, "mod approved post"));
+    i64 next =
+      site.madeAt(site.post(std::toString("/forum/t/", topic, "/reply"), "alice", {"body", "And a reply."}), "/forum/p/");
+    check(forumTestHas(site.get(std::toString("/forum/t/", topic)).body, "And a reply."), next);
+    check(site.count("SELECT reply_count FROM forum_topic") == 1);
+  }
+
+  // A follower gets one mail about a reply, then none until they read the topic again; the poster gets none.
+  test RepliesMailTheFollowers
+  {
+    if (!ForumTestSite::available())
+      return;
+    ForumTestSite site("mail");
+    site.trusted("bob");
+    site.trusted("carol");
+    i64 topic = site.madeAt(site.post("/forum/b/3/new", "bob", {"title", "How do I čtení?", "body", "A question."}), "/forum/t/");
+    std::String reply = std::toString("/forum/t/", topic, "/reply");
+    i64 first = site.madeAt(site.post(reply, "carol", {"body", "An answer."}), "/forum/p/");
+    require(site.outbox.size() == 1);
+    check(site.outbox[0].to == "bob@fixture.test");
+    check(site.outbox[0].subject == "Re: How do I čtení?");
+    check(forumTestHas(site.outbox[0].text,
+                       std::toString("carol replied in \"How do I čtení?\" on kpp.net's forum:\n\nhttps://kpp.test/forum/p/",
+                                     first, "\n")),
+          site.outbox[0].text);
+    site.madeAt(site.post(reply, "carol", {"body", "Another answer."}), "/forum/p/");
+    check(site.outbox.size() == 1);
+    check(site.get(std::toString("/forum/t/", topic), "bob").status == 200);
+    site.madeAt(site.post(reply, "carol", {"body", "A third."}), "/forum/p/");
+    check(site.outbox.size() == 2);
+    check(site.get(std::toString("/forum/t/", topic), "bob").status == 200);
+    check(site.post(std::toString("/forum/t/", topic, "/follow"), "bob", {"do", "unfollow"}).status == 303);
+    site.madeAt(site.post(reply, "carol", {"body", "A fourth."}), "/forum/p/");
+    check(site.outbox.size() == 2);
+    site.madeAt(site.post(reply, "bob", {"body", "Thanks."}), "/forum/p/");
+    require(site.outbox.size() == 3);
+    check(site.outbox[2].to == "carol@fixture.test");
+    check(site.count("SELECT COUNT(*) FROM forum_mail") == 3);
+    site.config.mailsPerHour = 3;
+    check(site.get(std::toString("/forum/t/", topic), "carol").status == 200);
+    site.madeAt(site.post(reply, "bob", {"body", "Over the hour's mails."}), "/forum/p/");
+    check(site.outbox.size() == 3);
+  }
+
+  // Preview shows the post and saves nothing; a wrong title or text comes back with the form as typed.
+  test PreviewAndMistakes
+  {
+    if (!ForumTestSite::available())
+      return;
+    ForumTestSite site("preview");
+    site.trusted("alice");
+    http::HttpResponse preview =
+      site.post("/forum/b/2/new", "alice", {"title", "A <title>", "body", "**bold** <x>", "preview", "1"});
+    check(preview.status == 200, preview.body);
+    check(forumTestHas(preview.body, "<h2>Preview</h2>\n<div class=\"body\">\n<p><strong>bold</strong> &lt;x&gt;</p>"),
+          preview.body);
+    check(forumTestHas(preview.body, "value=\"A &lt;title&gt;\""), preview.body);
+    check(forumTestHas(preview.body, "required>**bold** &lt;x&gt;</textarea>"), preview.body);
+    check(site.count("SELECT COUNT(*) FROM forum_post") == 0);
+    http::HttpResponse untitled = site.post("/forum/b/2/new", "alice", {"title", " ", "body", "kept text"});
+    check(untitled.status == 400 && forumTestHas(untitled.body, "A topic needs a title.") &&
+            forumTestHas(untitled.body, ">kept text</textarea>"),
+          untitled.body);
+    http::HttpResponse empty = site.post("/forum/b/2/new", "alice", {"title", "T", "body", "\n \n"});
+    check(empty.status == 400 && forumTestHas(empty.body, "The post is empty."), empty.body);
+    check(site.count("SELECT COUNT(*) FROM forum_post") == 0);
+  }
+
+  // A form needs its session and its token, and a browser's Origin, when it sends one, must be the site.
+  test FormsAreTheVisitors
+  {
+    if (!ForumTestSite::available())
+      return;
+    ForumTestSite site("forms");
+    site.trusted("alice");
+    std::String body = forumTestForm({"title", "T", "body", "B", "form", site.formOf("alice")});
+    http::HttpRequest noOrigin = forumTestRequest("POST", "/forum/b/2/new", site.tokenOf("alice"), body);
+    check(site.send(noOrigin).status == 303);
+    http::HttpRequest elsewhere = forumTestRequest("POST", "/forum/b/2/new", site.tokenOf("alice"), body);
+    http::HttpHeader origin;
+    origin.name = "origin";
+    origin.value = "https://evil.test";
+    elsewhere.headers.push_back(origin);
+    http::HttpResponse refused = site.send(elsewhere);
+    check(refused.status == 403 && forumTestHas(refused.body, "came from another site"), refused.body);
+    http::HttpRequest stale = forumTestRequest("POST", "/forum/b/2/new", site.tokenOf("alice"),
+                                               forumTestForm({"title", "T", "body", "B", "form", site.formOf("mallory")}));
+    check(forumTestHas(site.send(stale).body, "from an older page"));
+    http::HttpRequest anonymous = forumTestRequest("POST", "/forum/b/2/new", "", body);
+    check(site.send(anonymous).status == 403);
+    check(site.count("SELECT COUNT(*) FROM forum_post") == 1);
+    http::HttpResponse signIn = site.get("/forum/b/2/new");
+    check(signIn.status == 303 && *signIn.header("location") == "/registry.cgi/account?return=%2Fforum%2Fb%2F2%2Fnew");
+  }
+
+  test PostsArePaced
+  {
+    if (!ForumTestSite::available())
+      return;
+    ForumTestSite site("pace");
+    site.config.secondsBetweenPosts = 60;
+    site.trusted("dave");
+    site.moderator("mod");
+    i64 topic = site.madeAt(site.post("/forum/b/2/new", "dave", {"title", "T", "body", "One."}), "/forum/t/");
+    http::HttpResponse again = site.post(std::toString("/forum/t/", topic, "/reply"), "dave", {"body", "Two."});
+    check(again.status == 429 && forumTestHas(again.body, "seconds before your next post."), again.body);
+    site.madeAt(site.post(std::toString("/forum/t/", topic, "/reply"), "mod", {"body", "Fast."}), "/forum/p/");
+    site.madeAt(site.post(std::toString("/forum/t/", topic, "/reply"), "mod", {"body", "Faster."}), "/forum/p/");
+    site.account("erin");
+    site.config.secondsBetweenPosts = 0;
+    for (i32 i = 0; i < 3; ++i)
+      site.madeAt(site.post(std::toString("/forum/t/", topic, "/reply"), "erin", {"body", "Waiting."}), "/forum/p/");
+    http::HttpResponse fourth = site.post(std::toString("/forum/t/", topic, "/reply"), "erin", {"body", "Waiting."});
+    check(fourth.status == 429 && forumTestHas(fourth.body, "wait for a moderator&#39;s approval"), fourth.body);
+  }
+
+  test Editing
+  {
+    if (!ForumTestSite::available())
+      return;
+    ForumTestSite site("editing");
+    site.trusted("alice");
+    site.trusted("bob");
+    site.moderator("mod");
+    i64 topic = site.madeAt(site.post("/forum/b/2/new", "alice", {"title", "Old title", "body", "Old text."}), "/forum/t/");
+    i64 first = site.count(std::toString("SELECT first_post_id FROM forum_topic WHERE id = ", topic));
+    std::String edit = std::toString("/forum/p/", first, "/edit");
+    http::HttpResponse form = site.get(edit, "alice");
+    check(form.status == 200 && forumTestHas(form.body, "value=\"Old title\"") &&
+            forumTestHas(form.body, ">Old text.</textarea>"),
+          form.body);
+    check(site.post(edit, "alice", {"title", "New title", "body", "New text."}).status == 303);
+    http::HttpResponse page = site.get(std::toString("/forum/t/", topic));
+    check(forumTestHas(page.body, "<h1>New title</h1>") && forumTestHas(page.body, "New text.") &&
+            forumTestHas(page.body, "edited by alice"),
+          page.body);
+    check(site.get(edit, "bob").status == 403);
+    check(site.post(edit, "bob", {"title", "Mine", "body", "Mine."}).status == 403);
+    check(site.post(edit, "mod", {"title", "New title", "body", "Moderated."}).status == 303);
+    check(forumTestHas(site.get("/forum/moderate", "mod").body, std::toString("mod edited post ", first, " by alice")));
+    check(site.post(std::toString("/forum/t/", topic, "/moderate"), "mod", {"do", "lock"}).status == 303);
+    check(site.post(edit, "alice", {"title", "Locked", "body", "Locked."}).status == 403);
+    check(!forumTestHas(site.get(std::toString("/forum/t/", topic), "alice").body, ">Edit</a>"));
+  }
+
+  test Moderation
+  {
+    if (!ForumTestSite::available())
+      return;
+    ForumTestSite site("moderation");
+    site.trusted("alice");
+    site.trusted("bob");
+    site.moderator("mod");
+    i64 one = site.madeAt(site.post("/forum/b/2/new", "alice", {"title", "First topic", "body", "One."}), "/forum/t/");
+    i64 two = site.madeAt(site.post("/forum/b/2/new", "alice", {"title", "Second topic", "body", "Two."}), "/forum/t/");
+    std::String board = site.get("/forum/b/2").body;
+    check(board.find("Second topic") < board.find("First topic"), board);
+    std::String moderate = std::toString("/forum/t/", one, "/moderate");
+    check(site.post(moderate, "mod", {"do", "sticky"}).status == 303);
+    board = site.get("/forum/b/2").body;
+    check(board.find("First topic") < board.find("Second topic") && forumTestHas(board, ">sticky</span>"), board);
+    check(site.post(moderate, "alice", {"do", "lock"}).status == 403);
+    check(site.post(moderate, "mod", {"do", "lock"}).status == 303);
+    check(site.post(std::toString("/forum/t/", one, "/reply"), "bob", {"body", "No."}).status == 403);
+    check(!forumTestHas(site.get(std::toString("/forum/t/", one), "bob").body, "Post the reply"));
+    site.madeAt(site.post(std::toString("/forum/t/", one, "/reply"), "mod", {"body", "Locked, but a moderator."}), "/forum/p/");
+    check(site.post(moderate, "mod", {"do", "move", "board", "3"}).status == 303);
+    check(site.count("SELECT topic_count FROM forum_board WHERE id = 2") == 1);
+    check(site.count("SELECT topic_count FROM forum_board WHERE id = 3") == 1 &&
+          site.count("SELECT post_count FROM forum_board WHERE id = 3") == 2);
+    check(site.post(moderate, "mod", {"do", "move", "board", "99"}).status == 404);
+    i64 reply = site.madeAt(site.post(std::toString("/forum/t/", two, "/reply"), "bob", {"body", "Spam."}), "/forum/p/");
+    check(forumTestHas(site.get(std::toString("/forum/p/", reply, "/delete"), "mod").body, "Delete this post by bob"));
+    check(site.post(std::toString("/forum/p/", reply, "/moderate"), "mod", {"do", "delete"}).status == 303);
+    check(site.get(std::toString("/forum/p/", reply)).status == 404);
+    check(site.count(std::toString("SELECT reply_count FROM forum_topic WHERE id = ", two)) == 0);
+    i64 first = site.count(std::toString("SELECT first_post_id FROM forum_topic WHERE id = ", two));
+    check(site.post(std::toString("/forum/p/", first, "/moderate"), "mod", {"do", "delete"}).status == 303);
+    check(site.get(std::toString("/forum/t/", two)).status == 404);
+    check(site.count("SELECT topic_count FROM forum_board WHERE id = 2") == 0);
+    check(site.count("SELECT post_count FROM forum_user WHERE name = 'alice'") == 1);
+    check(site.post("/forum/u/bob/moderate", "mod", {"do", "ban"}).status == 303);
+    check(forumTestHas(site.get("/forum/u/bob").body, "Banned from posting."));
+    http::HttpResponse banned = site.post(std::toString("/forum/t/", one, "/reply"), "bob", {"body", "Banned."});
+    check(banned.status == 403 && forumTestHas(banned.body, "may not post"), banned.body);
+    check(site.post("/forum/u/bob/moderate", "mod", {"do", "unban"}).status == 303);
+    check(site.post("/forum/u/mod/moderate", "mod", {"do", "ban"}).status == 403);
+    std::String log = site.get("/forum/moderate", "mod").body;
+    for (std::StringView line : {"mod locked topic", "mod made sticky topic", "mod moved topic", "mod deleted post",
+                                 "mod banned bob", "mod lifted the ban of bob"})
+      check(forumTestHas(log, line), line);
+  }
+
+  test Reports
+  {
+    if (!ForumTestSite::available())
+      return;
+    ForumTestSite site("reports");
+    site.trusted("alice");
+    site.trusted("bob");
+    site.moderator("mod");
+    i64 topic = site.madeAt(site.post("/forum/b/2/new", "alice", {"title", "T", "body", "Rude words."}), "/forum/t/");
+    i64 post = site.count(std::toString("SELECT first_post_id FROM forum_topic WHERE id = ", topic));
+    std::String report = std::toString("/forum/p/", post, "/report");
+    check(site.get(report, "bob").status == 200);
+    check(site.post(report, "bob", {"reason", "  "}).status == 400);
+    http::HttpResponse sent = site.post(report, "bob", {"reason", "It is <rude>."});
+    check(sent.status == 200 && forumTestHas(sent.body, "the moderators will look at the post"), sent.body);
+    std::String queue = site.get("/forum/moderate", "mod").body;
+    check(forumTestHas(queue, "reported by <a href=\"/forum/u/bob\">bob</a>") && forumTestHas(queue, "It is &lt;rude&gt;."),
+          queue);
+    i64 id = site.count("SELECT id FROM forum_report");
+    check(site.post(std::toString("/forum/r/", id, "/close"), "bob", {"do", "close"}).status == 403);
+    check(site.post(std::toString("/forum/r/", id, "/close"), "mod", {"do", "close"}).status == 303);
+    check(forumTestHas(site.get("/forum/moderate", "mod").body, "No report is open."));
+  }
+
+  // A post the visitor has not read marks its board and topic, until they read it or mark everything read.
+  test Unread
+  {
+    if (!ForumTestSite::available())
+      return;
+    ForumTestSite site("unread");
+    site.trusted("alice");
+    site.trusted("bob");
+    i64 old = site.madeAt(site.post("/forum/b/2/new", "alice", {"title", "Before bob", "body", "Old."}), "/forum/t/");
+    site.account("carol");
+    check(site.get("/forum/", "carol").status == 200);
+    check(!forumTestHas(site.get("/forum/", "carol").body, "new posts"));
+    i64 topic = site.madeAt(site.post("/forum/b/3/new", "alice", {"title", "Fresh", "body", "New."}), "/forum/t/");
+    check(forumTestHas(site.get("/forum/", "carol").body, "new posts"));
+    std::String board = site.get("/forum/b/3", "carol").body;
+    check(forumTestHas(board, std::toString("<a class=\"mark new\" href=\"/forum/t/", topic, "/unread\">new</a>")), board);
+    i64 first = site.count(std::toString("SELECT first_post_id FROM forum_topic WHERE id = ", topic));
+    http::HttpResponse jump = site.get(std::toString("/forum/t/", topic, "/unread"), "carol");
+    check(jump.status == 303 && *jump.header("location") == std::toString("/forum/p/", first));
+    check(site.get(std::toString("/forum/t/", topic), "carol").status == 200);
+    check(!forumTestHas(site.get("/forum/", "carol").body, "new posts"));
+    site.madeAt(site.post(std::toString("/forum/t/", old, "/reply"), "bob", {"body", "Bump."}), "/forum/p/");
+    check(forumTestHas(site.get("/forum/", "carol").body, "new posts"));
+    check(site.post("/forum/read", "carol", {"do", "read"}).status == 303);
+    check(!forumTestHas(site.get("/forum/", "carol").body, "new posts"));
+    check(!forumTestHas(site.get("/forum/").body, "new posts"));
+  }
+
+  test SearchAndFeed
+  {
+    if (!ForumTestSite::available())
+      return;
+    ForumTestSite site("search");
+    site.trusted("alice");
+    site.madeAt(site.post("/forum/b/2/new", "alice",
+                          {"title", "Instantiation speed", "body", "How fast are templates instantiated?"}),
+                "/forum/t/");
+    site.madeAt(site.post("/forum/b/2/new", "alice", {"title", "Unrelated", "body", "Something about linkers & <loaders>."}),
+                "/forum/t/");
+    http::HttpResponse found = site.get("/forum/search?q=templates");
+    check(found.status == 200 && forumTestHas(found.body, "Instantiation speed") && !forumTestHas(found.body, "Unrelated"),
+          found.body);
+    check(forumTestHas(found.body, "value=\"templates\""), found.body);
+    check(forumTestHas(site.get("/forum/search?q=instantiation").body, "How fast are templates instantiated?"));
+    check(forumTestHas(site.get("/forum/search?q=zzzzzz").body, "No post has those words."));
+    check(site.get("/forum/search?q=%FF").status == 400);
+    http::HttpResponse feed = site.get("/forum/feed.atom");
+    check(feed.status == 200 && *feed.header("content-type") == "application/atom+xml; charset=utf-8");
+    check(feed.body.find("<title>Unrelated</title>") < feed.body.find("<title>Instantiation speed</title>"), feed.body);
+    check(forumTestHas(feed.body, "linkers &amp;amp; &amp;lt;loaders&amp;gt;."), feed.body);
+  }
+
+  test TopicsHavePages
+  {
+    if (!ForumTestSite::available())
+      return;
+    ForumTestSite site("pages");
+    site.trusted("alice");
+    i64 topic = site.madeAt(site.post("/forum/b/2/new", "alice", {"title", "Long", "body", "Post 1."}), "/forum/t/");
+    ForumData data(site.db);
+    std::Vector<i64> posts;
+    for (i32 i = 2; i <= 45; ++i)
+      posts.push_back(data.addPost(topic, "alice", std::toString("Post ", i, "."), true));
+    http::HttpResponse last = site.get(std::toString("/forum/t/", topic, "?page=3"));
+    check(forumTestHas(last.body, "Page 3 of 3:") && forumTestHas(last.body, "Post 45.") && !forumTestHas(last.body, "Post 40."),
+          last.body);
+    check(forumTestHas(site.get(std::toString("/forum/t/", topic, "?page=99")).body, "Post 45."));
+    http::HttpResponse jump = site.get(std::toString("/forum/p/", posts[39]));
+    check(*jump.header("location") == std::toString("/forum/t/", topic, "?page=3#p", posts[39]), *jump.header("location"));
+    check(site.count(std::toString("SELECT reply_count FROM forum_topic WHERE id = ", topic)) == 44);
+  }
+
+  test Quotes
+  {
+    if (!ForumTestSite::available())
+      return;
+    ForumTestSite site("quotes");
+    site.trusted("alice");
+    site.trusted("bob");
+    i64 topic = site.madeAt(site.post("/forum/b/2/new", "alice", {"title", "Q", "body", "line <one>\n\nline two"}), "/forum/t/");
+    i64 post = site.count(std::toString("SELECT first_post_id FROM forum_topic WHERE id = ", topic));
+    http::HttpResponse form = site.get(std::toString("/forum/t/", topic, "/reply?quote=", post), "bob");
+    check(forumTestHas(form.body, std::toString(">[alice wrote](/forum/p/", post,
+                                                "):\n&gt; line &lt;one&gt;\n&gt;\n&gt; line two\n\n</textarea>")),
+          form.body);
+  }
+
+  // Raw HTML and script links in posts and titles are text.
+  test PostsCannotScript
+  {
+    if (!ForumTestSite::available())
+      return;
+    ForumTestSite site("script");
+    site.trusted("mallory");
+    i64 topic = site.madeAt(site.post("/forum/b/2/new", "mallory", {"title", "<script>alert(1)</script>", "body",
+                                                                    "<script>alert(2)</script>\n\n[click](javascript:alert(3))"}),
+                            "/forum/t/");
+    for (std::String page : {site.get(std::toString("/forum/t/", topic)).body, site.get("/forum/b/2").body,
+                             site.get("/forum/").body, site.get("/forum/u/mallory").body})
+    {
+      check(!forumTestHas(page, "<script"), page);
+      check(!forumTestHas(page, "href=\"javascript"), page);
+    }
+    check(forumTestHas(site.get(std::toString("/forum/t/", topic)).body, "<h1>&lt;script&gt;alert(1)&lt;/script&gt;</h1>"));
+  }
+
+  test LockedBoards
+  {
+    if (!ForumTestSite::available())
+      return;
+    ForumTestSite site("locked");
+    site.trusted("alice");
+    site.moderator("mod");
+    check(!forumTestHas(site.get("/forum/b/1", "alice").body, "New topic"));
+    check(site.post("/forum/b/1/new", "alice", {"title", "News", "body", "Mine."}).status == 403);
+    i64 topic = site.madeAt(site.post("/forum/b/1/new", "mod", {"title", "kpp 1.0", "body", "Released."}), "/forum/t/");
+    site.madeAt(site.post(std::toString("/forum/t/", topic, "/reply"), "alice", {"body", "Congratulations."}), "/forum/p/");
+  }
+
+  test AdminCommands
+  {
+    if (!ForumTestSite::available())
+      return;
+    ForumTestSite site("commands");
+    check(forumCommand(site.config, {"moderator", "erin"}) == 0);
+    check(site.count("SELECT moderator FROM forum_user WHERE name = 'erin'") == 1);
+    check(forumCommand(site.config, {"moderator", "erin", "--remove"}) == 0);
+    check(site.count("SELECT moderator FROM forum_user WHERE name = 'erin'") == 0);
+    check(forumCommand(site.config, {"category", "Meta", "--position", "3"}) == 0);
+    i64 category = site.count("SELECT id FROM forum_category WHERE name = 'Meta'");
+    check(forumCommand(site.config, {"board", std::toString(category), "Site", "About kpp.net itself.", "--locked"}) == 0);
+    check(site.count("SELECT locked FROM forum_board WHERE name = 'Site'") == 1);
+    check(
+      forumTestHas(forumTestRefusal([&site] { (void)forumCommand(site.config, {"board", "99", "X", "Y"}); }), "no category 99"));
+    check(forumTestHas(forumTestRefusal([&site] { (void)forumCommand(site.config, {"moderator", "Not Valid"}); }), "no account"));
+    check(forumCommand(site.config, {"nothing"}) == 2);
+    site.config.sendmail = "/nonexistent/sendmail";
+    check(forumCommand(site.config, {"check"}) == 1);
+  }
+}

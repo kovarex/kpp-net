@@ -1,0 +1,195 @@
+// The forum's HTML: a page is forumPage around one of the pages below, each filled by Forum (Forum.kpp). The templates
+// are read when forum.cgi is compiled (kpp's html library), and every hole is escaped for where it is.
+
+constexpr html::HtmlTemplate forumPage{R"(<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{title}}</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="{{css}}">
+<link rel="alternate" type="application/atom+xml" title="kpp.net forum" href="{{feed}}">
+</head>
+<body>
+<header><a class="home" href="/index.html">kpp</a> <nav><a href="/index.html#documentation">Documentation</a> <a href="/libraries/index.html">Libraries</a> <a href="{{forum}}">Forum</a> <a href="{{account}}">Account</a></nav></header>
+<main class="forum">
+<div class="forumbar"><p class="crumbs">{{crumbs}}</p><form class="search" method="get" action="{{search}}"><input type="search" name="q" value="{{query}}" aria-label="Search the forum" placeholder="Search the forum"> <button>Search</button></form><p class="visitor">{{visitor}}</p></div>
+{{content}}</main>
+</body>
+</html>
+)"};
+
+constexpr html::HtmlTemplate forumCrumb{R"(<a href="{{link}}">{{text}}</a>)"};
+constexpr html::HtmlTemplate forumNextCrumb{R"( › <a href="{{link}}">{{text}}</a>)"};
+constexpr html::HtmlTemplate forumSignedIn{R"(<a href="{{link}}">{{name}}</a>{{moderation}})"};
+constexpr html::HtmlTemplate forumModerationLink{R"( · <a href="{{link}}">Moderation{{count}}</a>)"};
+constexpr html::HtmlTemplate forumSignedOut{R"(<a href="{{link}}">Sign in</a> to post)"};
+
+constexpr html::HtmlTemplate forumIndexPage{R"(<h1>kpp.net forum</h1>
+{{categories}}<div class="actions">{{markRead}}<p class="stats">{{topics}}, {{posts}}. The latest posts as an <a href="{{feed}}">Atom feed</a>.</p></div>
+)"};
+
+constexpr html::HtmlTemplate forumCategory{R"(<table class="boards">
+<thead><tr><th class="name">{{name}}</th><th class="count">Topics</th><th class="count">Posts</th><th class="last">Last post</th></tr></thead>
+<tbody>
+{{rows}}</tbody>
+</table>
+)"};
+
+constexpr html::HtmlTemplate forumBoardRow{R"(<tr><td class="name"><a class="board" href="{{link}}">{{name}}</a>{{marks}}<br><span class="description">{{description}}</span></td><td class="count">{{topics}}</td><td class="count">{{posts}}</td><td class="last">{{last}}</td></tr>
+)"};
+
+constexpr html::HtmlTemplate forumLastPost{R"(<a href="{{link}}">{{title}}</a><br>by <a href="{{authorLink}}">{{author}}</a>, <time datetime="{{iso}}">{{time}}</time>)"};
+constexpr html::HtmlTemplate forumTopicLast{R"(<a href="{{link}}"><time datetime="{{iso}}">{{time}}</time></a><br>by <a href="{{authorLink}}">{{author}}</a>)"};
+constexpr html::HtmlTemplate forumNone{R"(<span class="none">{{text}}</span>)"};
+constexpr html::HtmlTemplate forumMark{R"( <span class="mark {{kind}}">{{text}}</span>)"};
+constexpr html::HtmlTemplate forumNewMark{R"( <a class="mark new" href="{{link}}">new</a>)"};
+
+constexpr html::HtmlTemplate forumBoardPage{R"(<h1>{{name}}</h1>
+<p class="description">{{description}}</p>
+<div class="actions">{{newTopic}}{{pages}}</div>
+{{topics}}<div class="actions">{{newTopic}}{{pages}}</div>
+)"};
+
+constexpr html::HtmlTemplate forumTopicTable{R"(<table class="topics">
+<thead><tr><th class="name">Topic</th><th class="count">Replies</th><th class="count">Views</th><th class="last">Last post</th></tr></thead>
+<tbody>
+{{rows}}</tbody>
+</table>
+)"};
+
+constexpr html::HtmlTemplate forumTopicRow{R"(<tr><td class="name"><a class="topic" href="{{link}}">{{title}}</a>{{marks}}<br><span class="by">by <a href="{{authorLink}}">{{author}}</a>, <time datetime="{{iso}}">{{time}}</time></span></td><td class="count">{{replies}}</td><td class="count">{{views}}</td><td class="last">{{last}}</td></tr>
+)"};
+
+constexpr html::HtmlTemplate forumNoTopics{R"(<p class="none">No topics yet.</p>
+)"};
+
+constexpr html::HtmlTemplate forumButton{R"(<a class="button" href="{{link}}">{{text}}</a> )"};
+
+// A form of one button, which posts the visitor's form token and do=what to action.
+constexpr html::HtmlTemplate forumAction{R"(<form class="inline" method="post" action="{{action}}"><input type="hidden" name="form" value="{{form}}"><button name="do" value="{{what}}">{{text}}</button></form> )"};
+
+constexpr html::HtmlTemplate forumPages{R"(<nav class="pages">Page {{page}} of {{count}}:{{links}}</nav>)"};
+constexpr html::HtmlTemplate forumPageLink{R"( <a href="{{link}}">{{number}}</a>)"};
+constexpr html::HtmlTemplate forumPageHere{R"( <strong>{{number}}</strong>)"};
+constexpr html::HtmlTemplate forumPageGap{R"( <span class="gap">…</span>)"};
+
+constexpr html::HtmlTemplate forumTopicPage{R"(<h1>{{title}}</h1>
+{{notes}}<div class="actions">{{reply}}{{follow}}{{pages}}</div>
+{{moderation}}{{posts}}<div class="actions">{{reply}}{{pages}}</div>
+{{quickReply}})"};
+
+constexpr html::HtmlTemplate forumNote{R"(<p class="note">{{text}}</p>
+)"};
+
+constexpr html::HtmlTemplate forumTopicModeration{R"(<form class="moderation" method="post" action="{{action}}"><input type="hidden" name="form" value="{{form}}">Moderate: <button name="do" value="{{lock}}">{{lockText}}</button> <button name="do" value="{{sticky}}">{{stickyText}}</button> <select name="board" aria-label="Board">{{boards}}</select> <button name="do" value="move">Move</button> <a href="{{delete}}">Delete the topic</a></form>
+)"};
+
+constexpr html::HtmlTemplate forumBoardOption{R"(<option value="{{id}}" ?selected="{{selected}}">{{name}}</option>)"};
+
+constexpr html::HtmlTemplate forumPostView{R"(<article class="post" id="{{anchor}}">
+<div class="author"><a href="{{authorLink}}">{{author}}</a>{{role}}<br><span class="posts">{{authorPosts}}</span></div>
+<div class="message">
+<p class="meta"><a href="{{link}}"><time datetime="{{iso}}">{{time}}</time></a>{{notes}}</p>
+<div class="body">
+{{body}}</div>
+<div class="tools">{{tools}}</div>
+</div>
+</article>
+)"};
+
+constexpr html::HtmlTemplate forumEdited{R"( <span class="edited">edited by {{name}}, <time datetime="{{iso}}">{{time}}</time></span>)"};
+constexpr html::HtmlTemplate forumToolLink{R"(<a href="{{link}}">{{text}}</a> )"};
+
+constexpr html::HtmlTemplate forumQuickReply{R"(<form class="reply" method="post" action="{{action}}">
+<h2>Reply</h2>
+<input type="hidden" name="form" value="{{form}}">
+<p><textarea name="body" rows="8" aria-label="Your reply" required></textarea></p>
+<p><button name="preview" value="1">Preview</button> <button name="post" value="1">Post the reply</button></p>
+</form>
+)"};
+
+constexpr html::HtmlTemplate forumPostForm{R"(<h1>{{heading}}</h1>
+{{error}}{{preview}}<form class="post" method="post" action="{{action}}">
+<input type="hidden" name="form" value="{{form}}">
+{{titleField}}<p><textarea name="body" rows="18" aria-label="Message" required>{{body}}</textarea></p>
+<p class="hint">Markdown: **bold**, *italic*, `code`, fenced code blocks, &gt; quotes, [links](https://kpp.net), lists and tables.</p>
+<p><button name="preview" value="1">Preview</button> <button name="post" value="1">{{submit}}</button></p>
+</form>
+)"};
+
+constexpr html::HtmlTemplate forumTitleField{R"(<p><input name="title" value="{{title}}" maxlength="200" aria-label="Title" placeholder="Title" required></p>
+)"};
+
+constexpr html::HtmlTemplate forumPreview{R"(<section class="preview">
+<h2>Preview</h2>
+<div class="body">
+{{body}}</div>
+</section>
+)"};
+
+constexpr html::HtmlTemplate forumErrorLine{R"(<p class="error"><strong>{{text}}</strong></p>
+)"};
+
+constexpr html::HtmlTemplate forumErrorPage{R"(<h1>{{title}}</h1>
+<p class="error">{{text}}</p>
+<p><a href="{{back}}">The forum's boards</a></p>
+)"};
+
+constexpr html::HtmlTemplate forumMessagePage{R"(<h1>{{title}}</h1>
+<p>{{text}}</p>
+<p><a href="{{link}}">{{linkText}}</a></p>
+)"};
+
+constexpr html::HtmlTemplate forumConfirmPage{R"(<h1>{{title}}</h1>
+<p>{{text}}</p>
+<form method="post" action="{{action}}">
+<input type="hidden" name="form" value="{{form}}">
+<p><button name="do" value="{{what}}">{{button}}</button> <a href="{{back}}">Cancel</a></p>
+</form>
+)"};
+
+constexpr html::HtmlTemplate forumReportPage{R"(<h1>Report a post</h1>
+<p>What is wrong with <a href="{{link}}">this post by {{author}}</a>? Only the moderators see your report.</p>
+{{error}}<form method="post" action="{{action}}">
+<input type="hidden" name="form" value="{{form}}">
+<p><textarea name="reason" rows="5" maxlength="1000" aria-label="Reason" required>{{reason}}</textarea></p>
+<p><button>Report it</button></p>
+</form>
+)"};
+
+constexpr html::HtmlTemplate forumSearchPage{R"(<h1>Search</h1>
+<form class="search" method="get" action="{{action}}"><p><input type="search" name="q" value="{{query}}" aria-label="Words to search for" required> <button>Search</button></p></form>
+{{results}})"};
+
+constexpr html::HtmlTemplate forumResult{R"(<li><a href="{{link}}">{{title}}</a> by <a href="{{authorLink}}">{{author}}</a>, <time datetime="{{iso}}">{{time}}</time>{{tools}}<br><span class="snippet">{{snippet}}</span></li>
+)"};
+
+constexpr html::HtmlTemplate forumResultList{R"(<ol class="results">
+{{items}}</ol>
+)"};
+
+constexpr html::HtmlTemplate forumNoneLine{R"(<p class="none">{{text}}</p>
+)"};
+
+constexpr html::HtmlTemplate forumUserPage{R"(<h1>{{name}}</h1>
+<p>{{role}}Joined <time datetime="{{iso}}">{{joined}}</time>, {{posts}}.</p>
+{{moderation}}<h2>Recent posts</h2>
+{{recent}})"};
+
+constexpr html::HtmlTemplate forumModerationPage{R"(<h1>Moderation</h1>
+<h2>Waiting for approval</h2>
+{{waiting}}<h2>Reports</h2>
+{{reports}}<h2>Log</h2>
+{{log}})"};
+
+constexpr html::HtmlTemplate forumReportItem{R"(<li><a href="{{link}}">{{title}}</a>: a post by <a href="{{authorLink}}">{{author}}</a>, reported by <a href="{{reporterLink}}">{{reporter}}</a>, <time datetime="{{iso}}">{{time}}</time> {{tools}}<br><span class="reason">{{reason}}</span></li>
+)"};
+
+constexpr html::HtmlTemplate forumList{R"(<ul class="list">
+{{items}}</ul>
+)"};
+
+constexpr html::HtmlTemplate forumLogLine{R"(<li>{{text}}</li>
+)"};

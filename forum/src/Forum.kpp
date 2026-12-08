@@ -1,0 +1,1089 @@
+// forum.cgi's answer to one request (README.md, "Pages"): the path under the forum's base names a page, or what a form
+// does. Pages read the database; a form changes it and redirects to what changed, or shows the form again with a
+// preview or what was wrong. Every form carries the visitor's session token, and one from another site is refused.
+
+const i64 FORUM_TOPICS_PER_PAGE = 25;
+const i64 FORUM_POSTS_PER_PAGE = 20;
+
+// The pages' policy: no scripts at all, styles and images from kpp.net, images in posts from any HTTPS site.
+const char* FORUM_CSP =
+  "default-src 'none'; style-src 'self'; img-src 'self' https:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+
+struct Forum
+{
+  Forum(const ForumConfig& config, mariadb::MariaDbConnection& db) : config(config), data(db) {}
+
+  void handle(const http::HttpRequest& request, http::HttpResponse& response)
+  {
+    response.setHeader("Content-Type", "text/html; charset=utf-8");
+    response.setHeader("Cache-Control", "no-store");
+    response.setHeader("Content-Security-Policy", FORUM_CSP);
+    response.setHeader("X-Frame-Options", "DENY");
+    response.setHeader("X-Content-Type-Options", "nosniff");
+    response.setHeader("Referrer-Policy", "same-origin");
+    this.request = &request;
+    try
+    {
+      forumSession(this.config, request, this.visitor);
+      this.data.load(this.visitor);
+      this.route(response);
+    }
+    catch (const ForumError& e)
+    {
+      this.refuse(response, e.status, e.what());
+    }
+    catch (const http::HttpError& e)
+    {
+      this.refuse(response, e.status, e.what());
+    }
+  }
+
+  void route(http::HttpResponse& response)
+  {
+    std::StringView path = this.request->path;
+    std::StringView base = this.config.base;
+    if (path == base)
+    {
+      response.redirect(std::toString(base, "/"), 301);
+      return;
+    }
+    if (path.size() <= base.size() || !path.startsWith(base) || path[base.size()] != '/')
+      throw ForumError(404, "There is no such page on the forum.");
+    std::Vector<std::String> parts = forumPathParts(path.substr(base.size()));
+    bool get = this.request->method == "GET" || this.request->method == "HEAD";
+    if (!get && this.request->method != "POST")
+      throw ForumError(405, std::toString("The forum answers GET and POST, not ", this.request->method, "."));
+    if (!get)
+      this.form = this.postedForm();
+    u64 n = parts.size();
+    std::StringView kind = n > 0 ? std::StringView(parts[0]) : std::StringView();
+    std::StringView action = n > 2 ? std::StringView(parts[2]) : std::StringView();
+    i64 id = n > 1 ? forumId(parts[1]) : 0;
+    if (n == 0 && get)
+      this.indexPage(response);
+    else if (n == 1 && kind == "search" && get)
+      this.searchPage(response);
+    else if (n == 1 && kind == "moderate" && get)
+      this.moderationPage(response);
+    else if (n == 1 && kind == "feed.atom" && get)
+      this.feed(response);
+    else if (n == 1 && kind == "read" && !get)
+      this.markAllRead(response);
+    else if (kind == "b" && id > 0 && n == 2 && get)
+      this.boardPage(response, id);
+    else if (kind == "b" && id > 0 && n == 3 && action == "new")
+      this.newTopic(response, id, get);
+    else if (kind == "t" && id > 0 && n == 2 && get)
+      this.topicPage(response, id);
+    else if (kind == "t" && id > 0 && n == 3 && action == "reply")
+      this.reply(response, id, get);
+    else if (kind == "t" && id > 0 && n == 3 && action == "unread" && get)
+      this.firstUnread(response, id);
+    else if (kind == "t" && id > 0 && n == 3 && action == "follow" && !get)
+      this.follow(response, id);
+    else if (kind == "t" && id > 0 && n == 3 && action == "delete" && get)
+      this.confirmDeleteTopic(response, id);
+    else if (kind == "t" && id > 0 && n == 3 && action == "moderate" && !get)
+      this.moderateTopic(response, id);
+    else if (kind == "p" && id > 0 && n == 2 && get)
+      this.goToPost(response, id);
+    else if (kind == "p" && id > 0 && n == 3 && action == "edit")
+      this.edit(response, id, get);
+    else if (kind == "p" && id > 0 && n == 3 && action == "report")
+      this.report(response, id, get);
+    else if (kind == "p" && id > 0 && n == 3 && action == "delete" && get)
+      this.confirmDeletePost(response, id);
+    else if (kind == "p" && id > 0 && n == 3 && action == "moderate" && !get)
+      this.moderatePost(response, id);
+    else if (kind == "u" && n == 2 && get)
+      this.userPage(response, parts[1]);
+    else if (kind == "u" && n == 3 && action == "moderate" && !get)
+      this.moderateUser(response, parts[1]);
+    else if (kind == "r" && id > 0 && n == 3 && action == "close" && !get)
+      this.closeReport(response, id);
+    else
+      throw ForumError(404, "There is no such page on the forum.");
+  }
+
+  // A POST's fields, from a form on one of the forum's pages: from this site (a browser names the site a form comes
+  // from), by a signed-in visitor, with their session's token, which another site's page cannot know.
+  std::Vector<url::UrlQueryParameter> postedForm()
+  {
+    const std::String* origin = this.request->header("origin");
+    if (origin && *origin != this.config.site)
+      throw ForumError(403, "That form came from another site.");
+    if (!this.visitor.signedIn())
+      throw ForumError(403, "Your kpp.net session ended: sign in again, then send the form again.");
+    std::Vector<url::UrlQueryParameter> fields = this.request->form();
+    if (forumField(fields, "form") != this.visitor.form)
+      throw ForumError(403, "That form is from an older page: load the page again.");
+    return fields;
+  }
+
+  // The board index: the categories' boards, with their counts and last posts.
+  void indexPage(http::HttpResponse& response)
+  {
+    std::Vector<ForumBoard> boards = this.data.boards();
+    std::Vector<i64> unread = this.data.unreadBoards(this.visitor);
+    html::SafeHtml categories;
+    html::SafeHtml rows;
+    i64 topics = 0;
+    i64 posts = 0;
+    for (u64 i = 0; i < boards.size(); ++i)
+    {
+      const ForumBoard& b = boards[i];
+      topics += b.topics;
+      posts += b.posts;
+      html::SafeHtml marks;
+      if (forumHas(unread, b.id))
+        marks << forumMark.render({{"kind", "new"}, {"text", "new posts"}});
+      if (b.locked)
+        marks << forumMark.render({{"kind", "locked"}, {"text", "moderators start its topics"}});
+      rows << forumBoardRow.render({{"link", this.boardLink(b.id)},
+                                    {"name", b.name},
+                                    {"marks", marks},
+                                    {"description", b.description},
+                                    {"topics", b.topics},
+                                    {"posts", b.posts},
+                                    {"last", this.lastPost(b.last)}});
+      if (i + 1 == boards.size() || boards[i + 1].category != b.category)
+      {
+        categories << forumCategory.render({{"name", b.categoryName}, {"rows", rows}});
+        rows = html::SafeHtml();
+      }
+    }
+    html::SafeHtml markRead;
+    if (this.visitor.signedIn())
+      markRead = forumAction.render(
+        {{"action", this.link("/read")}, {"form", this.visitor.form}, {"what", "read"}, {"text", "Mark everything read"}});
+    this.page(response, "", this.crumbs(),
+              forumIndexPage.render({{"categories", categories},
+                                     {"markRead", markRead},
+                                     {"topics", forumCount(topics, "topic")},
+                                     {"posts", forumCount(posts, "post")},
+                                     {"feed", this.link("/feed.atom")}}));
+  }
+
+  // A board's topics, a page of them: the stickies first, then the latest replied to.
+  void boardPage(http::HttpResponse& response, i64 id)
+  {
+    ForumBoard board = this.board(id);
+    i64 pages = forumPageCount(this.data.topicCount(id, this.visitor), FORUM_TOPICS_PER_PAGE);
+    i64 page = this.pageNumber(pages);
+    html::SafeHtml rows;
+    for (const ForumTopic& t : this.data.topics(id, this.visitor, (page - 1) * FORUM_TOPICS_PER_PAGE, FORUM_TOPICS_PER_PAGE))
+      rows << this.topicRow(t);
+    html::SafeHtml newTopic;
+    if (!this.visitor.signedIn())
+      newTopic = forumButton.render({{"link", this.signInLink()}, {"text", "Sign in to start a topic"}});
+    else if (this.visitor.posts() && (!board.locked || this.visitor.moderator))
+      newTopic = forumButton.render({{"link", std::toString(this.boardLink(id), "/new")}, {"text", "New topic"}});
+    this.page(response, board.name, this.crumbs(board),
+              forumBoardPage.render(
+                {{"name", board.name},
+                 {"description", board.description},
+                 {"newTopic", newTopic},
+                 {"pages", this.pages(this.boardLink(id), page, pages)},
+                 {"topics", rows.empty() ? forumNoTopics.render({}) : forumTopicTable.render({{"rows", rows}})}}));
+  }
+
+  html::SafeHtml topicRow(const ForumTopic& t) const
+  {
+    html::SafeHtml marks;
+    if (t.unread)
+      marks << forumNewMark.render({{"link", std::toString(this.topicLink(t.id), "/unread")}});
+    if (t.sticky)
+      marks << forumMark.render({{"kind", "sticky"}, {"text", "sticky"}});
+    if (t.locked)
+      marks << forumMark.render({{"kind", "locked"}, {"text", "locked"}});
+    if (!t.approved)
+      marks << forumMark.render({{"kind", "waiting"}, {"text", "waiting for approval"}});
+    html::SafeHtml last = t.lastPost == 0 ? forumNone.render({{"text", "none yet"}})
+                                          : forumTopicLast.render({{"link", this.postLink(t.lastPost)},
+                                                                   {"iso", forumIsoTime(t.lastTime)},
+                                                                   {"time", forumShownTime(t.lastTime)},
+                                                                   {"authorLink", this.userLink(t.lastAuthor)},
+                                                                   {"author", t.lastAuthor}});
+    return forumTopicRow.render({{"link", this.topicLink(t.id)},
+                                 {"title", t.title},
+                                 {"marks", marks},
+                                 {"authorLink", this.userLink(t.author)},
+                                 {"author", t.author},
+                                 {"iso", forumIsoTime(t.created)},
+                                 {"time", forumShownTime(t.created)},
+                                 {"replies", t.replies},
+                                 {"views", t.views},
+                                 {"last", last}});
+  }
+
+  // A topic's posts, a page of them, oldest first; the visitor has read them, and the topic has one more view.
+  void topicPage(http::HttpResponse& response, i64 id)
+  {
+    ForumTopic topic = this.topic(id);
+    ForumBoard board = this.board(topic.board);
+    i64 pages = forumPageCount(this.data.postCount(id, this.visitor), FORUM_POSTS_PER_PAGE);
+    i64 page = this.pageNumber(pages);
+    std::Vector<ForumPost> posts = this.data.posts(id, this.visitor, (page - 1) * FORUM_POSTS_PER_PAGE, FORUM_POSTS_PER_PAGE);
+    this.data.countView(id);
+    if (this.visitor.signedIn() && !posts.empty())
+      this.data.markRead(this.visitor.name, id, posts.back().id);
+    html::SafeHtml notes;
+    if (topic.locked)
+      notes << forumNote.render({{"text", "This topic is locked: only the moderators reply."}});
+    if (!topic.approved)
+      notes << forumNote.render(
+        {{"text", "This topic waits for a moderator's approval. Until then only its author and the moderators see it."}});
+    bool replies = this.mayReply(topic);
+    html::SafeHtml reply;
+    if (!this.visitor.signedIn())
+      reply = forumButton.render({{"link", this.signInLink()}, {"text", "Sign in to reply"}});
+    else if (replies)
+      reply = forumButton.render({{"link", std::toString(this.topicLink(id), "/reply")}, {"text", "Reply"}});
+    html::SafeHtml follow;
+    if (this.visitor.signedIn())
+    {
+      bool following = this.data.watching(this.visitor.name, id);
+      follow = forumAction.render({{"action", std::toString(this.topicLink(id), "/follow")}, {"form", this.visitor.form},
+                                   {"what", following ? "unfollow" : "follow"},
+                                   {"text", following ? "Stop following by email" : "Follow by email"}});
+    }
+    html::SafeHtml moderation;
+    if (this.visitor.moderator)
+    {
+      html::SafeHtml options;
+      for (const ForumBoard& b : this.data.boards())
+        options << forumBoardOption.render(
+          {{"id", b.id}, {"selected", b.id == topic.board}, {"name", std::toString(b.categoryName, ": ", b.name)}});
+      moderation = forumTopicModeration.render({{"action", std::toString(this.topicLink(id), "/moderate")},
+                                                {"form", this.visitor.form},
+                                                {"lock", topic.locked ? "unlock" : "lock"},
+                                                {"lockText", topic.locked ? "Unlock" : "Lock"},
+                                                {"sticky", topic.sticky ? "unsticky" : "sticky"},
+                                                {"stickyText", topic.sticky ? "Unstick" : "Make sticky"},
+                                                {"boards", options},
+                                                {"delete", std::toString(this.topicLink(id), "/delete")}});
+    }
+    html::SafeHtml list;
+    for (const ForumPost& p : posts)
+      list << this.postView(p, topic);
+    html::SafeHtml quickReply;
+    if (replies)
+      quickReply = forumQuickReply.render({{"action", std::toString(this.topicLink(id), "/reply")}, {"form", this.visitor.form}});
+    this.page(response, topic.title, this.crumbs(board),
+              forumTopicPage.render({{"title", topic.title}, {"notes", notes}, {"reply", reply}, {"follow", follow},
+                                     {"pages", this.pages(this.topicLink(id), page, pages)}, {"moderation", moderation},
+                                     {"posts", list}, {"quickReply", quickReply}}));
+  }
+
+  html::SafeHtml postView(const ForumPost& p, const ForumTopic& topic) const
+  {
+    std::String link = this.postLink(p.id);
+    html::SafeHtml notes;
+    if (!p.edited.empty())
+      notes << forumEdited.render({{"name", p.editedBy}, {"iso", forumIsoTime(p.edited)}, {"time", forumShownTime(p.edited)}});
+    if (!p.approved)
+      notes << forumMark.render({{"kind", "waiting"}, {"text", "waiting for approval"}});
+    html::SafeHtml tools;
+    if (this.mayReply(topic))
+      tools << forumToolLink.render(
+        {{"link", std::toString(this.topicLink(topic.id), "/reply?quote=", p.id)}, {"text", "Quote"}});
+    if (this.mayEdit(p, topic))
+      tools << forumToolLink.render({{"link", std::toString(link, "/edit")}, {"text", "Edit"}});
+    if (this.visitor.posts() && p.author != this.visitor.name)
+      tools << forumToolLink.render({{"link", std::toString(link, "/report")}, {"text", "Report"}});
+    if (this.visitor.moderator)
+    {
+      if (!p.approved)
+        tools << forumAction.render(
+          {{"action", std::toString(link, "/moderate")}, {"form", this.visitor.form}, {"what", "approve"}, {"text", "Approve"}});
+      tools << forumToolLink.render({{"link", std::toString(link, "/delete")}, {"text", "Delete"}});
+    }
+    html::SafeHtml role;
+    if (p.authorModerator)
+      role << forumMark.render({{"kind", "moderator"}, {"text", "moderator"}});
+    return forumPostView.render({{"anchor", std::toString("p", p.id)},
+                                 {"authorLink", this.userLink(p.author)},
+                                 {"author", p.author},
+                                 {"role", role},
+                                 {"authorPosts", forumCount(p.authorPosts, "post")},
+                                 {"link", link},
+                                 {"iso", forumIsoTime(p.created)},
+                                 {"time", forumShownTime(p.created)},
+                                 {"notes", notes},
+                                 {"body", forumPostHtml(p.body)},
+                                 {"tools", tools}});
+  }
+
+  // GET and POST /b/ID/new: a new topic, its title and first post.
+  void newTopic(http::HttpResponse& response, i64 id, bool get)
+  {
+    ForumBoard board = this.board(id);
+    if (!this.mayPost(response, get))
+      return;
+    if (board.locked && !this.visitor.moderator)
+      throw ForumError(403, "Only the moderators start topics in this board; everyone may reply to them.");
+    ForumDraft draft;
+    draft.heading = std::toString("A new topic in ", board.name);
+    draft.action = std::toString(this.boardLink(id), "/new");
+    draft.submit = "Start the topic";
+    draft.hasTitle = true;
+    draft.crumbs = this.crumbs(board);
+    if (get)
+    {
+      this.postForm(response, draft);
+      return;
+    }
+    if (!this.drafted(response, draft))
+      return;
+    i64 topic = this.data.addTopic(id, this.visitor.name, draft.title, draft.body, this.approves());
+    this.data.watch(this.visitor.name, topic, true);
+    this.data.markRead(this.visitor.name, topic, this.data.topic(topic).value().firstPost);
+    response.redirect(this.topicLink(topic));
+  }
+
+  // GET and POST /t/ID/reply: a reply, which may quote a post (?quote=POST).
+  void reply(http::HttpResponse& response, i64 id, bool get)
+  {
+    ForumTopic topic = this.topic(id);
+    ForumBoard board = this.board(topic.board);
+    if (!this.mayPost(response, get))
+      return;
+    if (!this.mayReply(topic))
+      throw ForumError(403, topic.locked ? "This topic is locked: only the moderators reply." : "This topic waits for approval.");
+    ForumDraft draft;
+    draft.heading = std::toString("Reply to ", topic.title);
+    draft.action = std::toString(this.topicLink(id), "/reply");
+    draft.submit = "Post the reply";
+    draft.crumbs = this.crumbs(board, topic);
+    if (get)
+    {
+      if (const std::String* quote = this.request->parameter("quote"))
+        draft.body = this.quoted(forumId(*quote), id);
+      this.postForm(response, draft);
+      return;
+    }
+    if (!this.drafted(response, draft))
+      return;
+    bool approved = this.approves();
+    i64 post = this.data.addPost(id, this.visitor.name, draft.body, approved);
+    this.data.watch(this.visitor.name, id, true);
+    this.data.markRead(this.visitor.name, id, post);
+    if (approved)
+      this.notify(this.topic(id), post, this.visitor.name);
+    response.redirect(this.postLink(post));
+  }
+
+  // A post as a reply starts when it quotes it: a link to it, then its lines as a quote.
+  std::String quoted(i64 id, i64 topic)
+  {
+    std::Optional<ForumPost> post = this.data.post(id);
+    if (!post.has_value() || post->topic != topic || post->deleted || !this.sees(post.value()))
+      return std::String();
+    std::String text = std::toString("[", post->author, " wrote](", this.postLink(id), "):\n");
+    std::StringView rest = post->body;
+    while (!rest.empty())
+    {
+      u64 end = rest.find('\n');
+      std::StringView line = end == std::StringView::npos ? rest : rest.substr(0, end);
+      text << (line.empty() ? std::String(">") : std::toString("> ", line)) << "\n";
+      rest = end == std::StringView::npos ? std::StringView() : rest.substr(end + 1);
+    }
+    text << "\n";
+    return text;
+  }
+
+  // GET and POST /p/ID/edit: its author's, or a moderator's, change of a post (and of the title, in a first post).
+  void edit(http::HttpResponse& response, i64 id, bool get)
+  {
+    ForumPost post = this.post(id);
+    ForumTopic topic = this.topic(post.topic);
+    ForumBoard board = this.board(topic.board);
+    if (!this.mayPost(response, get))
+      return;
+    if (!this.mayEdit(post, topic))
+      throw ForumError(403, topic.locked && post.author == this.visitor.name
+                              ? "This topic is locked: only the moderators edit its posts."
+                              : "Only its author and the moderators edit a post.");
+    ForumDraft draft;
+    draft.heading = std::toString("Edit a post in ", topic.title);
+    draft.action = std::toString(this.postLink(id), "/edit");
+    draft.submit = "Save the post";
+    draft.hasTitle = topic.firstPost == id;
+    draft.title = topic.title;
+    draft.body = post.body;
+    draft.paced = false;
+    draft.crumbs = this.crumbs(board, topic);
+    if (get)
+    {
+      this.postForm(response, draft);
+      return;
+    }
+    if (!this.drafted(response, draft))
+      return;
+    this.data.editPost(id, draft.body, this.visitor.name);
+    if (draft.hasTitle && draft.title != topic.title)
+      this.data.retitle(topic.id, draft.title);
+    if (post.author != this.visitor.name)
+      this.data.log(this.visitor.name, "edited", this.described(post, topic));
+    response.redirect(this.postLink(id));
+  }
+
+  // The form to write a post in: empty, as it was typed with a preview, or with what was wrong.
+  void postForm(http::HttpResponse& response, const ForumDraft& draft)
+  {
+    html::SafeHtml titleField = draft.hasTitle ? forumTitleField.render({{"title", draft.title}}) : html::SafeHtml();
+    html::SafeHtml error = draft.error.empty() ? html::SafeHtml() : forumErrorLine.render({{"text", draft.error}});
+    this.page(response, draft.heading, draft.crumbs,
+              forumPostForm.render({{"heading", draft.heading},
+                                    {"error", error},
+                                    {"preview", draft.preview},
+                                    {"action", draft.action},
+                                    {"form", this.visitor.form},
+                                    {"titleField", titleField},
+                                    {"body", draft.body},
+                                    {"submit", draft.submit}}));
+  }
+
+  // The posted form's title and text, checked, into the draft; false when the form went back to the visitor, with a
+  // preview (its Preview button) or with what was wrong.
+  bool drafted(http::HttpResponse& response, ForumDraft& draft)
+  {
+    draft.body = forumField(this.form, "body");
+    if (draft.hasTitle)
+      draft.title = forumField(this.form, "title");
+    try
+    {
+      std::String title = draft.hasTitle ? forumTitle(draft.title) : std::String();
+      std::String body = forumBody(draft.body);
+      if (!forumField(this.form, "preview").empty())
+      {
+        draft.preview = forumPreview.render({{"body", forumPostHtml(body)}});
+        this.postForm(response, draft);
+        return false;
+      }
+      if (draft.paced && !this.visitor.moderator)
+      {
+        i64 since = this.data.secondsSinceLastPost(this.visitor.name);
+        if (since < this.config.secondsBetweenPosts)
+          throw ForumError(429,
+                           std::toString("Wait ", this.config.secondsBetweenPosts - since, " seconds before your next post."));
+        if (this.visitor.approvedPosts == 0 && this.data.waitingPostsOf(this.visitor.name) >= 3)
+          throw ForumError(429, "A new account's first posts wait for a moderator's approval; once one is approved, post again.");
+      }
+      draft.title = title;
+      draft.body = body;
+      return true;
+    }
+    catch (const ForumError& e)
+    {
+      response.status = e.status;
+      draft.error = e.what();
+      this.postForm(response, draft);
+      return false;
+    }
+  }
+
+  // GET and POST /p/ID/report: a visitor's report of a post to the moderators.
+  void report(http::HttpResponse& response, i64 id, bool get)
+  {
+    ForumPost post = this.post(id);
+    ForumTopic topic = this.topic(post.topic);
+    ForumBoard board = this.board(topic.board);
+    if (!this.mayPost(response, get))
+      return;
+    std::String typed = get ? std::String() : forumField(this.form, "reason");
+    std::String reason(forumTrim(typed));
+    html::SafeHtml error;
+    if (!get)
+    {
+      std::String wrong = reason.empty()          ? std::String("Say what is wrong with the post.")
+                          : reason.size() > 1000  ? std::String("A report is at most 1,000 bytes.")
+                          : !forumUtf8(reason)    ? std::String("The report is not UTF-8.")
+                                                  : std::String();
+      if (wrong.empty())
+      {
+        this.data.report(id, this.visitor.name, reason);
+        this.page(response, "Reported", this.crumbs(board, topic),
+                  forumMessagePage.render({{"title", "Reported"}, {"text", "Thank you: the moderators will look at the post."},
+                                           {"link", this.postLink(id)}, {"linkText", "Back to the post"}}));
+        return;
+      }
+      response.status = 400;
+      error = forumErrorLine.render({{"text", wrong}});
+    }
+    this.page(response, "Report a post", this.crumbs(board, topic),
+              forumReportPage.render({{"link", this.postLink(id)}, {"author", post.author}, {"error", error},
+                                      {"action", std::toString(this.postLink(id), "/report")}, {"form", this.visitor.form},
+                                      {"reason", reason}}));
+  }
+
+  // GET /p/ID: the post on its topic's page.
+  void goToPost(http::HttpResponse& response, i64 id)
+  {
+    ForumPost post = this.post(id);
+    ForumTopic topic = this.topic(post.topic);
+    i64 page = this.data.postsBefore(topic.id, id, this.visitor) / FORUM_POSTS_PER_PAGE + 1;
+    response.redirect(std::toString(this.topicLink(topic.id, page), "#p", id));
+  }
+
+  // GET /t/ID/unread: the topic's first post the visitor has not read, else its last.
+  void firstUnread(http::HttpResponse& response, i64 id)
+  {
+    ForumTopic topic = this.topic(id);
+    i64 post = this.data.firstUnread(id, this.visitor);
+    if (post == 0)
+      post = topic.lastPost;
+    response.redirect(post > 0 ? this.postLink(post) : this.topicLink(id));
+  }
+
+  // POST /t/ID/follow: mails about the topic's replies, or none.
+  void follow(http::HttpResponse& response, i64 id)
+  {
+    ForumTopic topic = this.topic(id);
+    this.data.watch(this.visitor.name, topic.id, forumField(this.form, "do") == "follow");
+    response.redirect(this.topicLink(id));
+  }
+
+  // GET /t/ID/delete and /p/ID/delete: what a moderator's delete would take away, and its button.
+  void confirmDeleteTopic(http::HttpResponse& response, i64 id)
+  {
+    this.moderatorOnly();
+    ForumTopic topic = this.topic(id);
+    ForumBoard board = this.board(topic.board);
+    this.page(response, "Delete a topic", this.crumbs(board, topic),
+              forumConfirmPage.render(
+                {{"title", "Delete a topic"},
+                 {"text", std::toString("Delete \"", topic.title, "\" and its ", topic.replies, " replies?")},
+                 {"action", std::toString(this.topicLink(id), "/moderate")},
+                 {"form", this.visitor.form},
+                 {"what", "delete"},
+                 {"button", "Delete the topic"},
+                 {"back", this.topicLink(id)}}));
+  }
+
+  void confirmDeletePost(http::HttpResponse& response, i64 id)
+  {
+    this.moderatorOnly();
+    ForumPost post = this.post(id);
+    ForumTopic topic = this.topic(post.topic);
+    ForumBoard board = this.board(topic.board);
+    bool first = topic.firstPost == id;
+    std::String text = first ? std::toString("This is the first post of \"", topic.title,
+                                             "\": deleting it deletes the topic and its ", topic.replies, " replies.")
+                             : std::toString("Delete this post by ", post.author, " in \"", topic.title, "\"?");
+    this.page(response, "Delete a post", this.crumbs(board, topic),
+              forumConfirmPage.render({{"title", "Delete a post"},
+                                       {"text", text},
+                                       {"action", std::toString(this.postLink(id), "/moderate")},
+                                       {"form", this.visitor.form},
+                                       {"what", "delete"},
+                                       {"button", first ? "Delete the topic" : "Delete the post"},
+                                       {"back", this.postLink(id)}}));
+  }
+
+  // POST /t/ID/moderate: lock, unlock, sticky, unsticky, move (to the form's board) or delete the topic.
+  void moderateTopic(http::HttpResponse& response, i64 id)
+  {
+    this.moderatorOnly();
+    ForumTopic topic = this.topic(id);
+    std::String what = forumField(this.form, "do");
+    std::String target = std::toString("topic ", id, " \"", topic.title, "\"");
+    if (what == "delete")
+    {
+      this.data.deleteTopic(id);
+      this.data.log(this.visitor.name, "deleted", target);
+      response.redirect(this.boardLink(topic.board));
+      return;
+    }
+    if (what == "lock" || what == "unlock")
+      this.data.setTopicFlag(id, "locked", what == "lock");
+    else if (what == "sticky" || what == "unsticky")
+      this.data.setTopicFlag(id, "sticky", what == "sticky");
+    else if (what == "move")
+    {
+      ForumBoard to = this.board(forumId(forumField(this.form, "board")));
+      if (to.id == topic.board)
+      {
+        response.redirect(this.topicLink(id));
+        return;
+      }
+      this.data.moveTopic(topic, to.id);
+      target << " to " << to.name;
+    }
+    else
+      throw ForumError(400, "There is no such moderation.");
+    std::StringView done = what == "lock" ? "locked" : what == "unlock" ? "unlocked" : what == "sticky" ? "made sticky"
+                           : what == "unsticky" ? "unstuck" : "moved";
+    this.data.log(this.visitor.name, done, target);
+    response.redirect(this.topicLink(id));
+  }
+
+  // POST /p/ID/moderate: approve or delete a post; deleting a topic's first post deletes the topic.
+  void moderatePost(http::HttpResponse& response, i64 id)
+  {
+    this.moderatorOnly();
+    ForumPost post = this.post(id);
+    ForumTopic topic = this.topic(post.topic);
+    std::String what = forumField(this.form, "do");
+    if (what == "approve")
+    {
+      if (!post.approved)
+      {
+        this.data.approve(post, topic);
+        this.data.log(this.visitor.name, "approved", this.described(post, topic));
+        this.notify(this.topic(topic.id), id, post.author);
+      }
+      response.redirect(this.postLink(id));
+      return;
+    }
+    if (what != "delete")
+      throw ForumError(400, "There is no such moderation.");
+    if (topic.firstPost == id)
+    {
+      this.data.deleteTopic(topic.id);
+      this.data.log(this.visitor.name, "deleted", std::toString("topic ", topic.id, " \"", topic.title, "\""));
+      response.redirect(this.boardLink(topic.board));
+      return;
+    }
+    this.data.deletePost(id, topic.id);
+    this.data.log(this.visitor.name, "deleted", this.described(post, topic));
+    response.redirect(this.topicLink(topic.id));
+  }
+
+  // GET /u/NAME: an account's page, its recent posts; a moderator bans and lifts bans there.
+  void userPage(http::HttpResponse& response, std::StringView name)
+  {
+    ForumMember member = this.member(name);
+    html::SafeHtml items;
+    for (const ForumPostLink& p : this.data.recentPosts(member.name, 20))
+      items << this.resultItem(p, html::SafeHtml());
+    html::SafeHtml moderation;
+    if (this.visitor.moderator && !member.moderator)
+      moderation = forumAction.render({{"action", std::toString(this.userLink(member.name), "/moderate")},
+                                       {"form", this.visitor.form},
+                                       {"what", member.banned ? "unban" : "ban"},
+                                       {"text", member.banned ? "Lift the ban" : "Ban from posting"}});
+    std::String role = member.moderator ? std::String("Moderator. ")
+                       : member.banned  ? std::String("Banned from posting. ")
+                                        : std::String();
+    this.page(response, member.name, this.crumbs(),
+              forumUserPage.render({{"name", member.name},
+                                    {"role", role},
+                                    {"iso", forumIsoTime(member.joined)},
+                                    {"joined", forumShownTime(member.joined)},
+                                    {"posts", forumCount(member.posts, "post")},
+                                    {"moderation", moderation},
+                                    {"recent", items.empty() ? forumNoneLine.render({{"text", "No posts yet."}})
+                                                             : forumResultList.render({{"items", items}})}}));
+  }
+
+  // POST /u/NAME/moderate: a ban from posting, or its end. Moderators are the admin's to change (forum.cgi moderator).
+  void moderateUser(http::HttpResponse& response, std::StringView name)
+  {
+    this.moderatorOnly();
+    ForumMember member = this.member(name);
+    std::String what = forumField(this.form, "do");
+    if (what != "ban" && what != "unban")
+      throw ForumError(400, "There is no such moderation.");
+    if (member.moderator)
+      throw ForumError(403, "A moderator is not banned: the admin takes the role away first.");
+    this.data.setMemberFlag(member.name, "banned", what == "ban");
+    this.data.log(this.visitor.name, what == "ban" ? "banned" : "lifted the ban of", member.name);
+    response.redirect(this.userLink(member.name));
+  }
+
+  // GET /search?q=WORDS: the posts with the words.
+  void searchPage(http::HttpResponse& response)
+  {
+    const std::String* typed = this.request->parameter("q");
+    this.query = typed ? std::String(forumCut(forumTrim(*typed), 200)) : std::String();
+    if (!forumUtf8(this.query))
+      throw ForumError(400, "The search is not UTF-8.");
+    html::SafeHtml results;
+    if (!this.query.empty())
+    {
+      html::SafeHtml items;
+      for (const ForumPostLink& p : this.data.search(this.query))
+        items << this.resultItem(p, html::SafeHtml());
+      results = items.empty()
+                  ? forumNoneLine.render({{"text", "No post has those words. Words of three letters or more count, but "
+                                                   "not the most common English ones."}})
+                  : forumResultList.render({{"items", items}});
+    }
+    this.page(response, "Search", this.crumbs(),
+              forumSearchPage.render({{"action", this.link("/search")}, {"query", this.query}, {"results", results}}));
+  }
+
+  html::SafeHtml resultItem(const ForumPostLink& p, const html::SafeHtml& tools) const
+  {
+    return forumResult.render({{"link", this.postLink(p.post)},
+                               {"title", p.title},
+                               {"authorLink", this.userLink(p.author)},
+                               {"author", p.author},
+                               {"iso", forumIsoTime(p.time)},
+                               {"time", forumShownTime(p.time)},
+                               {"tools", tools},
+                               {"snippet", forumSnippet(p.body, 200)}});
+  }
+
+  // GET /moderate: the posts waiting for approval, the open reports and the moderators' log.
+  void moderationPage(http::HttpResponse& response)
+  {
+    this.moderatorOnly();
+    html::SafeHtml waiting;
+    for (const ForumPostLink& p : this.data.waitingPosts())
+    {
+      std::String link = this.postLink(p.post);
+      html::SafeHtml tools = forumAction.render(
+        {{"action", std::toString(link, "/moderate")}, {"form", this.visitor.form}, {"what", "approve"}, {"text", "Approve"}});
+      tools << forumToolLink.render({{"link", std::toString(link, "/delete")}, {"text", "Delete"}});
+      waiting << this.resultItem(p, tools);
+    }
+    html::SafeHtml reports;
+    for (const ForumReport& r : this.data.openReports())
+      reports << forumReportItem.render(
+        {{"link", this.postLink(r.post.post)},
+         {"title", r.post.title},
+         {"authorLink", this.userLink(r.post.author)},
+         {"author", r.post.author},
+         {"reporterLink", this.userLink(r.reporter)},
+         {"reporter", r.reporter},
+         {"iso", forumIsoTime(r.time)},
+         {"time", forumShownTime(r.time)},
+         {"tools", forumAction.render({{"action", std::toString(this.config.base, "/r/", r.id, "/close")},
+                                       {"form", this.visitor.form},
+                                       {"what", "close"},
+                                       {"text", "Close"}})},
+         {"reason", r.reason}});
+    html::SafeHtml log;
+    for (const std::String& line : this.data.logLines(50))
+      log << forumLogLine.render({{"text", line}});
+    this.page(response, "Moderation", this.crumbs(),
+              forumModerationPage.render(
+                {{"waiting", waiting.empty() ? forumNoneLine.render({{"text", "No post waits."}})
+                                             : forumResultList.render({{"items", waiting}})},
+                 {"reports", reports.empty() ? forumNoneLine.render({{"text", "No report is open."}})
+                                             : forumList.render({{"items", reports}})},
+                 {"log", log.empty() ? forumNoneLine.render({{"text", "Nothing yet."}}) : forumList.render({{"items", log}})}}));
+  }
+
+  // POST /r/ID/close: a report dealt with.
+  void closeReport(http::HttpResponse& response, i64 id)
+  {
+    this.moderatorOnly();
+    this.data.closeReport(id, this.visitor.name);
+    this.data.log(this.visitor.name, "closed", std::toString("report ", id));
+    response.redirect(this.link("/moderate"));
+  }
+
+  // POST /read: every post so far read.
+  void markAllRead(http::HttpResponse& response)
+  {
+    this.data.markAllRead(this.visitor.name);
+    response.redirect(this.link("/"));
+  }
+
+  // GET /feed.atom: the latest posts.
+  void feed(http::HttpResponse& response)
+  {
+    response.setHeader("Content-Type", "application/atom+xml; charset=utf-8");
+    response.setHeader("Cache-Control", "max-age=300");
+    response.body = forumFeed(this.config, this.data.latestPosts(30));
+  }
+
+  // Mails each follower of the topic but the poster about the post, once until they read the topic again, within the
+  // forum's mails an hour. A mail that fails goes to the error log; the post stands.
+  void notify(const ForumTopic& topic, i64 post, std::StringView poster)
+  {
+    for (const std::String& name : this.data.toNotify(topic.id, poster))
+    {
+      if (this.data.mailsLastHour() >= this.config.mailsPerHour)
+      {
+        forumLog(
+          std::toString("forum: ", this.config.mailsPerHour, " mails in the last hour: no mail about post ", post, " to ", name));
+        return;
+      }
+      std::String email = forumAccountEmail(this.config, name);
+      if (email.empty())
+        continue;
+      ForumMail mail;
+      mail.to = email;
+      mail.subject = std::toString("Re: ", topic.title);
+      mail.text =
+        std::toString(poster, " replied in \"", topic.title, "\" on kpp.net's forum:\n\n", this.config.site, this.postLink(post),
+                      "\n\nYou follow the topic: you posted in it, or chose to follow it. Until you read it again, kpp.net ",
+                      "sends no more mail about it. To stop following it, use the button on its page.\n");
+      try
+      {
+        this.send(mail);
+        this.data.notified(name, topic.id);
+      }
+      catch (const ForumError& e)
+      {
+        forumLog(std::toString("forum: ", e.what()));
+      }
+    }
+  }
+
+  void send(const ForumMail& mail)
+  {
+    if (this.config.keepMail)
+      this.outbox.push_back(mail);
+    else
+      forumSendmail(this.config.sendmail, this.config.mailFrom, mail);
+  }
+
+  // The page refused, with the status and why.
+  void refuse(http::HttpResponse& response, i32 status, std::StringView text)
+  {
+    std::String title = forumStatusTitle(status);
+    response.status = status;
+    response.setHeader("Content-Type", "text/html; charset=utf-8");
+    this.page(response, title, this.crumbs(),
+              forumErrorPage.render({{"title", title}, {"text", text}, {"back", this.link("/")}}));
+  }
+
+  // The page around the content: kpp.net's header, the forum's bar (where the page is, the search, who is signed in).
+  void page(http::HttpResponse& response, std::StringView title, const html::SafeHtml& crumbs, const html::SafeHtml& content)
+  {
+    html::SafeHtml visitor;
+    if (this.visitor.signedIn())
+    {
+      html::SafeHtml moderation;
+      if (this.visitor.moderator)
+      {
+        i64 waiting = this.data.waitingCount();
+        moderation = forumModerationLink.render(
+          {{"link", this.link("/moderate")}, {"count", waiting > 0 ? std::toString(" (", waiting, ")") : std::String()}});
+      }
+      visitor = forumSignedIn.render(
+        {{"link", this.userLink(this.visitor.name)}, {"name", this.visitor.name}, {"moderation", moderation}});
+    }
+    else
+      visitor = forumSignedOut.render({{"link", this.signInLink()}});
+    std::String full = title.empty() ? std::String("kpp.net forum") : std::toString(title, " - kpp.net forum");
+    response.body = forumPage
+                      .render({{"title", full},
+                               {"css", this.link("/forum.css")},
+                               {"feed", this.link("/feed.atom")},
+                               {"forum", this.link("/")},
+                               {"account", this.config.signIn},
+                               {"crumbs", crumbs},
+                               {"search", this.link("/search")},
+                               {"query", this.query},
+                               {"visitor", visitor},
+                               {"content", content}})
+                      .str();
+  }
+
+  html::SafeHtml crumbs() const { return forumCrumb.render({{"link", this.link("/")}, {"text", "Forum"}}); }
+
+  html::SafeHtml crumbs(const ForumBoard& board) const
+  {
+    html::SafeHtml crumbs = this.crumbs();
+    crumbs << forumNextCrumb.render({{"link", this.boardLink(board.id)}, {"text", board.name}});
+    return crumbs;
+  }
+
+  html::SafeHtml crumbs(const ForumBoard& board, const ForumTopic& topic) const
+  {
+    html::SafeHtml crumbs = this.crumbs(board);
+    crumbs << forumNextCrumb.render({{"link", this.topicLink(topic.id)}, {"text", topic.title}});
+    return crumbs;
+  }
+
+  html::SafeHtml lastPost(const ForumPostLink& last) const
+  {
+    if (last.post == 0)
+      return forumNone.render({{"text", "No posts yet"}});
+    return forumLastPost.render({{"link", this.postLink(last.post)},
+                                 {"title", last.title},
+                                 {"authorLink", this.userLink(last.author)},
+                                 {"author", last.author},
+                                 {"iso", forumIsoTime(last.time)},
+                                 {"time", forumShownTime(last.time)}});
+  }
+
+  // Links to the pages of a board or topic: the first and last, and the two either side of this one.
+  html::SafeHtml pages(std::StringView link, i64 page, i64 count) const
+  {
+    if (count <= 1)
+      return html::SafeHtml();
+    html::SafeHtml links;
+    for (i64 n = 1; n <= count; ++n)
+    {
+      if (n != 1 && n != count && (n < page - 2 || n > page + 2))
+      {
+        if (n == 2 || n == count - 1)
+          links << forumPageGap.render({});
+        continue;
+      }
+      if (n == page)
+        links << forumPageHere.render({{"number", n}});
+      else
+        links << forumPageLink.render({{"link", n == 1 ? std::String(link) : std::toString(link, "?page=", n)}, {"number", n}});
+    }
+    return forumPages.render({{"page", page}, {"count", count}, {"links", links}});
+  }
+
+  // The page the request asks for (?page=N) among count, the first unless it names one.
+  i64 pageNumber(i64 count) const
+  {
+    const std::String* page = this.request->parameter("page");
+    i64 n = page ? forumId(*page) : 1;
+    return n < 1 ? 1 : n > count ? count : n;
+  }
+
+  // The board, topic, post and member the visitor may see; 404 for any other.
+  ForumBoard board(i64 id)
+  {
+    std::Optional<ForumBoard> found = this.data.board(id);
+    if (!found.has_value())
+      throw ForumError(404, "There is no such board.");
+    return found.value();
+  }
+
+  ForumTopic topic(i64 id)
+  {
+    std::Optional<ForumTopic> found = this.data.topic(id);
+    if (!found.has_value() || found->deleted ||
+        !(found->approved || this.visitor.moderator || found->author == this.visitor.name))
+      throw ForumError(404, "There is no such topic.");
+    return found.value();
+  }
+
+  ForumPost post(i64 id)
+  {
+    std::Optional<ForumPost> found = this.data.post(id);
+    if (!found.has_value() || found->deleted || !this.sees(found.value()))
+      throw ForumError(404, "There is no such post.");
+    return found.value();
+  }
+
+  ForumMember member(std::StringView name)
+  {
+    std::Optional<ForumMember> found = forumAccountName(name) ? this.data.member(name) : std::Optional<ForumMember>();
+    if (!found.has_value())
+      throw ForumError(404, "No account of that name has been on the forum.");
+    return found.value();
+  }
+
+  bool sees(const ForumPost& post) const { return post.approved || this.visitor.moderator || post.author == this.visitor.name; }
+
+  // Whether the visitor may write: signed in (else, for a page, kpp.net's sign-in, which comes back here) and not banned.
+  bool mayPost(http::HttpResponse& response, bool get)
+  {
+    if (!this.visitor.signedIn())
+    {
+      if (!get)
+        throw ForumError(403, "Sign in to kpp.net first.");
+      response.redirect(this.signInLink());
+      return false;
+    }
+    if (this.visitor.banned)
+      throw ForumError(403, "Your account may not post on the forum.");
+    return true;
+  }
+
+  bool mayReply(const ForumTopic& topic) const
+  {
+    return this.visitor.posts() && (this.visitor.moderator || (!topic.locked && topic.approved));
+  }
+
+  bool mayEdit(const ForumPost& post, const ForumTopic& topic) const
+  {
+    return this.visitor.moderator || (this.visitor.posts() && post.author == this.visitor.name && !topic.locked);
+  }
+
+  // A new post is visible at once from a moderator or an account with an approved post; else it waits for approval.
+  bool approves() const { return this.visitor.moderator || this.visitor.approvedPosts > 0; }
+
+  void moderatorOnly() const
+  {
+    if (!this.visitor.moderator)
+      throw ForumError(403, "Only the forum's moderators do that.");
+  }
+
+  std::String described(const ForumPost& post, const ForumTopic& topic) const
+  {
+    return std::toString("post ", post.id, " by ", post.author, " in \"", topic.title, "\"");
+  }
+
+  std::String link(std::StringView path) const { return std::toString(this.config.base, path); }
+
+  std::String boardLink(i64 board, i64 page = 1) const
+  {
+    return page > 1 ? std::toString(this.config.base, "/b/", board, "?page=", page)
+                    : std::toString(this.config.base, "/b/", board);
+  }
+
+  std::String topicLink(i64 topic, i64 page = 1) const
+  {
+    return page > 1 ? std::toString(this.config.base, "/t/", topic, "?page=", page)
+                    : std::toString(this.config.base, "/t/", topic);
+  }
+
+  std::String postLink(i64 post) const { return std::toString(this.config.base, "/p/", post); }
+  std::String userLink(std::StringView name) const { return std::toString(this.config.base, "/u/", name); }
+
+  // kpp.net's sign-in page, which comes back to this page.
+  std::String signInLink() const { return std::toString(this.config.signIn, "?return=", url::urlEncode(this.request->target)); }
+
+  ForumConfig config;
+  ForumData data;
+  ForumVisitor visitor;
+  const http::HttpRequest* request = nullptr;
+  std::Vector<url::UrlQueryParameter> form; // a POST's fields (postedForm)
+  std::String query;                        // the search's words, which the search box shows
+  std::Vector<ForumMail> outbox;            // the mails, when the configuration keeps them (the tests)
+};
+
+// A page's title for a refused request's status.
+std::String forumStatusTitle(i32 status)
+{
+  switch (status)
+  {
+  case 403: return "Not allowed";
+  case 404: return "Not found";
+  case 429: return "Too fast";
+  default: return status >= 500 ? std::String("The forum failed") : std::String("That did not work");
+  }
+}
+
+// The parts of a path under the forum's base: /t/12/reply is t, 12, reply.
+std::Vector<std::String> forumPathParts(std::StringView path)
+{
+  std::Vector<std::String> parts;
+  std::String part;
+  for (char c : path)
+  {
+    if (c != '/')
+    {
+      part << c;
+      continue;
+    }
+    if (!part.empty())
+      parts.push_back(part);
+    part.clear();
+  }
+  if (!part.empty())
+    parts.push_back(part);
+  return parts;
+}
+
+i64 forumPageCount(i64 items, i64 perPage) { return items <= perPage ? 1 : (items + perPage - 1) / perPage; }
+
+bool forumHas(const std::Vector<i64>& values, i64 value)
+{
+  for (i64 v : values)
+    if (v == value)
+      return true;
+  return false;
+}
+
+// A line in the web server's error log.
+void forumLog(std::StringView line)
+{
+  std::String text = std::toString(line, "\n");
+  fwrite(text.data(), 1, text.size(), stderr);
+}

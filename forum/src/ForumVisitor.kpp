@@ -1,0 +1,49 @@
+// Who asks: an account signed in to kpp.net, by the session registry.cgi's account pages started, or no one.
+struct ForumVisitor
+{
+  bool signedIn() const { return !this.name.empty(); }
+  bool posts() const { return this.signedIn() && !this.banned; }
+
+  std::String name;       // the account's; empty when no one is signed in
+  std::String form;       // the session's token, which every form of theirs carries
+  bool moderator = false;
+  bool banned = false;
+  i64 approvedPosts = 0;  // none: their posts wait for a moderator
+  i64 readBefore = 0;     // every post up to this one is read
+};
+
+// The account the request's session cookie names, unless the session ended: kpp.net's accounts directory keeps it in
+// sessions/HASH.json, HASH the hex SHA-256 of the cookie's value (registry.cgi's RegistrySession: name, expires, form).
+bool forumSession(const ForumConfig& config, const http::HttpRequest& request, ForumVisitor& out)
+{
+  std::Optional<std::String> token = request.cookie("session");
+  if (!token.has_value() || token.value().size() != 64 || !forumHex(token.value()))
+    return false;
+  std::String path = std::toString(config.accounts, "/sessions/", sha256::sha256(token.value()).hex(), ".json");
+  json::JsonValue session;
+  if (!forumIsFile(path) || !json::tryParseJson(forumReadFile(path), session) || !session.isObject())
+    return false;
+  const json::JsonValue* name = session.find("name");
+  const json::JsonValue* expires = session.find("expires");
+  const json::JsonValue* form = session.find("form");
+  if (!name || !expires || !form || !name->isString() || !expires->isInteger() || !form->isString())
+    return false;
+  if (expires->asInteger() <= forumNow() || !forumAccountName(name->asString()) || form->asString().size() < 16)
+    return false;
+  out.name = name->asString();
+  out.form = form->asString();
+  return true;
+}
+
+// The email of an account (registry.cgi's maintainers/NAME.json), empty when it has none.
+std::String forumAccountEmail(const ForumConfig& config, std::StringView name)
+{
+  if (!forumAccountName(name))
+    return std::String();
+  std::String path = std::toString(config.accounts, "/maintainers/", name, ".json");
+  json::JsonValue account;
+  if (!forumIsFile(path) || !json::tryParseJson(forumReadFile(path), account) || !account.isObject())
+    return std::String();
+  const json::JsonValue* email = account.find("email");
+  return email && email->isString() && forumMailAddress(email->asString()) ? email->asString() : std::String();
+}

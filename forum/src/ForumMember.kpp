@@ -1,0 +1,9 @@
+// An account as the forum knows it, made on its first visit while signed in.
+struct ForumMember
+{
+  std::String name;
+  std::String joined;
+  i64 posts = 0;
+  bool moderator = false;
+  bool banned = false;
+};

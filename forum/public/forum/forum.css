@@ -1,0 +1,42 @@
+/* kpp.net's forum, after the site's style.css. */
+.forumbar { display: flex; flex-wrap: wrap; gap: 0.4em 1.5em; align-items: baseline; justify-content: space-between; margin: 0.8em 0; }
+.forumbar p { margin: 0; }
+.forumbar form { margin: 0; }
+.forumbar input[type=search] { width: 12em; }
+table.boards, table.topics { width: 100%; }
+th.name, td.name { text-align: left; }
+th.count, td.count { text-align: right; white-space: nowrap; width: 4.5em; }
+th.last, td.last { width: 12em; font-size: 0.9em; }
+a.board, a.topic { font-weight: bold; }
+.description, .by, .none, .posts, .meta, .snippet, .reason, .edited, .stats, .hint, .gap { color: #666; font-size: 0.9em; }
+.mark { font-size: 0.75em; border: 1px solid #bbb; border-radius: 3px; padding: 0 0.35em; margin-left: 0.4em; color: #555; text-decoration: none; white-space: nowrap; }
+.mark.new { border-color: #0b57d0; color: #0b57d0; }
+.mark.waiting { border-color: #b26b00; color: #b26b00; }
+.mark.moderator { border-color: #2e7d32; color: #2e7d32; }
+.actions { display: flex; flex-wrap: wrap; gap: 0.5em 1em; align-items: baseline; margin: 0.8em 0; }
+.actions .stats { margin: 0; }
+nav.pages { margin-left: auto; }
+nav.pages a, nav.pages strong { padding: 0 0.15em; }
+a.button, button { display: inline-block; padding: 0.2em 0.8em; border: 1px solid #0b57d0; border-radius: 4px; background: #0b57d0; color: #fff; font: inherit; text-decoration: none; cursor: pointer; }
+.tools button, form.moderation button, .actions form button, .list button, .results button { background: #fff; color: #0b57d0; padding: 0 0.5em; }
+form.inline { display: inline; }
+form.moderation { background: #f5f5f5; padding: 0.4em 0.6em; margin: 0.8em 0; }
+article.post { display: flex; gap: 1em; border-top: 1px solid #ddd; padding: 0.8em 0; }
+article.post .author { flex: 0 0 9em; overflow-wrap: anywhere; }
+article.post .message { flex: 1; min-width: 0; }
+article.post .meta { margin: 0 0 0.5em 0; }
+article.post .tools { font-size: 0.9em; }
+article.post .tools a { margin-right: 0.6em; }
+.body img { max-width: 100%; }
+.body pre { white-space: pre; }
+textarea { width: 100%; box-sizing: border-box; font-family: ui-monospace, Consolas, monospace; font-size: 0.95em; }
+input[name=title] { width: 100%; box-sizing: border-box; font-size: 1.1em; }
+.preview { border: 1px dashed #999; padding: 0 1em; margin: 1em 0; }
+.error { color: #b00020; }
+.note { background: #fff8e1; padding: 0.4em 0.8em; }
+ol.results li, ul.list li { margin-bottom: 0.6em; }
+@media (max-width: 40em) {
+  article.post { flex-direction: column; gap: 0.3em; }
+  article.post .author { flex: none; }
+  th.last, td.last, th.count:nth-child(3), td.count:nth-child(3) { display: none; }
+}

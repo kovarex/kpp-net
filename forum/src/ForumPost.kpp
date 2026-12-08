@@ -1,0 +1,17 @@
+// A post: its Markdown as written, who wrote and last edited it, whether a moderator approved it, and its author's
+// standing for the column beside it.
+struct ForumPost
+{
+  i64 id = 0;
+  i64 topic = 0;
+  std::String author;
+  std::String created;
+  std::String edited;     // empty: never edited
+  std::String editedBy;
+  std::String body;
+  bool approved = true;
+  bool deleted = false;
+  i64 authorPosts = 0;
+  std::String authorJoined;
+  bool authorModerator = false;
+};

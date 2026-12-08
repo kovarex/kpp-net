@@ -1,0 +1,5 @@
+# kpp.net's forum (forum/README.md): every path under /forum/ that is not a file here (forum.css) is answered by
+# /forum.cgi, which reads the path the browser asked for from REQUEST_URI.
+RewriteEngine On
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteRule ^ /forum.cgi [L]

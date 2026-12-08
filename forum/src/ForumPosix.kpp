@@ -1,0 +1,4 @@
+requires config::platform != Platform::Windows;
+// A program run by the shell with its standard input a pipe from this one, and its exit status (forumSendmail).
+extern "C" FILE* popen(const char* command, const char* mode);
+extern "C" int pclose(FILE* stream);

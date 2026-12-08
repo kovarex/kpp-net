@@ -35,6 +35,8 @@ The design is in kpp's
 4. **The site's pages** come with registry.cgi in kpp-net's release (kppsite's pages of kpp's
    repository), so step 7's `sh /home/protected/kpp-deploy.sh` puts them into `/home/public/`, beside
    `registry/`.
+5. **The forum**: step 9 below, after step 7. A MariaDB database for it, its configuration, and the
+   same kpp-deploy.sh with the forum's values installs forum.cgi at https://kpp.net/forum/.
 
 Then steps 3 to 6 (repositories, mirror, the switch of pushes, backups), when the coordinator
 schedules them.
@@ -246,6 +248,74 @@ Without these settings it skips kpp.net and says so.
 5. Check: run ci on master by hand (Actions > ci > Run workflow). Its log says it published to
    kpp.net, and https://kpp.net/registry/kpp/latest.json names the run's version. (CI no longer
    mirrors the SDL3 zip: actions/cache keeps it, 2026-11-08.)
+
+## 9. The forum (kovarex)
+`forum.cgi` is the forum at https://kpp.net/forum/ ([forum/README.md](forum/README.md)): its data in a
+MariaDB database, its accounts kpp.net's, which registry.cgi keeps, so step 7 comes first. kpp-net's
+release carries it beside registry.cgi, as `kpp-net-forum.tar.gz`, and the same kpp-deploy.sh installs
+it with the forum's values, [deploy/kpp-deploy-forum.conf](deploy/kpp-deploy-forum.conf).
+
+1. **A database.** In NFS's member panel, a MariaDB process (Databases): one you have, such as
+   gorating's, serves the forum too, since a process serves all its member's sites; a new one costs
+   $0.01 a day beyond the first. Its page names its DSN, the host name the sites connect to. Over SSH,
+   `mysql -h <DSN> -u <the process's admin user> -p`, then:
+   ```sql
+   CREATE DATABASE forum CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+   CREATE USER 'forum'@'%' IDENTIFIED BY '<a new password>';
+   GRANT ALL ON forum.* TO 'forum'@'%';
+   ```
+   A user made with a password authenticates with `mysql_native_password`, the one way kpp's mariadb
+   library has.
+2. **The configuration**, with an editor (`nano`), so that the password stays out of the shell's
+   history. `/home/protected/forum-config.json`, which forum.cgi reads:
+   ```json
+   {"database": {"host": "<DSN>", "user": "forum", "password": "<the password>", "name": "forum"}}
+   ```
+   and `/home/protected/deploy-forum/my.cnf`, with which kpp-deploy.sh applies the database's
+   migrations (`mkdir /home/protected/deploy-forum` first):
+   ```
+   [client]
+   host=<DSN>
+   user=forum
+   password=<the password>
+   [mysql]
+   database=forum
+   ```
+   Then:
+   ```sh
+   chgrp web /home/protected/forum-config.json
+   chmod 640 /home/protected/forum-config.json
+   chmod 600 /home/protected/deploy-forum/my.cnf
+   ```
+   forum.cgi runs as the user `web`, so the group `web` reads its configuration, and nobody else.
+   The rest of the configuration is kpp.net's by default (forum/README.md, "The configuration").
+3. **Install it**:
+   ```sh
+   fetch -o /home/protected/kpp-deploy-forum.conf https://raw.githubusercontent.com/kovarex/kpp-net/master/deploy/kpp-deploy-forum.conf
+   DEPLOY_CONF=/home/protected/kpp-deploy-forum.conf sh /home/protected/kpp-deploy.sh --mark-applied
+   DEPLOY_CONF=/home/protected/kpp-deploy-forum.conf sh /home/protected/kpp-deploy.sh --migrate
+   ```
+   - `--mark-applied` alone makes the table in which kpp-deploy.sh records the migrations it ran, and
+     says `recorded` nothing.
+   - `--migrate` downloads kpp-net's latest release's `kpp-net-forum.tar.gz`, checks its SHA-256,
+     makes the forum's tables (`migration 0001-forum.sql applied`), puts `/home/public/forum.cgi` and
+     `/home/public/forum/` (its stylesheet and the `.htaccess` that sends every other path under
+     /forum/ to forum.cgi) in place, runs `/forum/` as the web server would (`smoke test /forum/:
+     200`) and ends with `deploy: done: kpp-net-<run>`.
+4. **Check it and make yourself a moderator**:
+   ```sh
+   /home/public/forum.cgi check
+   /home/public/forum.cgi moderator kovarex
+   ```
+   `check` ends with `check: ALL PASSED`; a `FAIL` line says what is missing. Then open
+   https://kpp.net/forum/, sign in from its link (the account of step 7), and start the first topic
+   in Announcements, which only moderators can.
+5. **The forum's mail** comes from `forum@kpp.net` through NFS's sendmail: step 7.6's SPF record
+   covers it. Bounces go to forum@kpp.net, so an alias of it at your mail's host shows them.
+
+A new version of the forum: `DEPLOY_CONF=/home/protected/kpp-deploy-forum.conf sh
+/home/protected/kpp-deploy.sh` (with `--migrate` when it says a migration waits; back up the database
+first), as for registry.cgi below.
 
 ## Running it
 - **A new version:** every master of this repository that passes CI becomes the release

@@ -1,0 +1,189 @@
+// A forum for one test (ForumTests.kpp): its own database, MARIADB_TEST_DATABASE's name and the test's, made afresh
+// from migrations/, and its own accounts directory, where account() starts a session as registry.cgi's sign-in does.
+// Its requests go through Forum as forum.cgi's do; the mails stay in its outbox.
+test class ForumTestSite
+{
+public:
+  // Whether MARIADB_TEST_PORT names a server on 127.0.0.1 to test against.
+  static bool available() { return std::getenv("MARIADB_TEST_PORT") != nullptr; }
+
+  ForumTestSite(std::StringView test) : config(forumTestConfig(test)), db(forumTestDatabase(this.config))
+  {
+    std::String migration = forumReadFile("migrations/0001-forum.sql");
+    std::StringView rest = migration;
+    while (!rest.empty())
+    {
+      u64 end = rest.find(";\n");
+      std::StringView statement = forumTrim(end == std::StringView::npos ? rest : rest.substr(0, end));
+      rest = end == std::StringView::npos ? std::StringView() : rest.substr(end + 2);
+      if (!statement.empty())
+        this.db.query(statement);
+    }
+    std::filesystem::path accounts(this.config.accounts);
+    std::filesystem::remove_all(accounts);
+    std::filesystem::create_directories(accounts / std::filesystem::path("sessions"));
+    std::filesystem::create_directories(accounts / std::filesystem::path("maintainers"));
+  }
+
+  // An account of kpp.net, NAME@fixture.test, signed in: a session as registry.cgi writes it, for an hour.
+  void account(std::StringView name)
+  {
+    json::JsonValue m = json::JsonValue::object();
+    m.set("name", std::String(name));
+    m.set("email", std::toString(name, "@fixture.test"));
+    forumTestWrite(std::toString(this.config.accounts, "/maintainers/", name, ".json"), json::writeJson(m));
+    json::JsonValue s = json::JsonValue::object();
+    s.set("name", std::String(name));
+    s.set("expires", forumNow() + 3600);
+    s.set("form", this.formOf(name));
+    forumTestWrite(std::toString(this.config.accounts, "/sessions/", sha256::sha256(this.tokenOf(name)).hex(), ".json"),
+                   json::writeJson(s));
+  }
+
+  // An account whose posts need no approval, or a moderator, as the forum's database keeps them.
+  void trusted(std::StringView name)
+  {
+    this.account(name);
+    this.db.query("INSERT IGNORE INTO forum_user (name, joined) VALUES (", forumQuote(name), ", UTC_TIMESTAMP())");
+    this.db.query("UPDATE forum_user SET approved_posts = 1 WHERE name = ", forumQuote(name));
+  }
+
+  void moderator(std::StringView name)
+  {
+    this.trusted(name);
+    this.db.query("UPDATE forum_user SET moderator = 1 WHERE name = ", forumQuote(name));
+  }
+
+  std::String tokenOf(std::StringView name) const { return sha256::sha256(std::toString("session ", name)).hex(); }
+  std::String formOf(std::StringView name) const { return sha256::sha256(std::toString("form ", name)).hex(); }
+
+  // A GET as a browser signed in as `as` sends it, or one signed in to nothing ("").
+  http::HttpResponse get(std::StringView target, std::StringView as = "")
+  {
+    return this.send(forumTestRequest("GET", target, as.empty() ? std::String() : this.tokenOf(as), ""));
+  }
+
+  // A form posted from one of the forum's pages, with as's form token.
+  http::HttpResponse post(std::StringView target, std::StringView as, std::Vector<std::String> fields)
+  {
+    fields.push_back("form");
+    fields.push_back(this.formOf(as));
+    http::HttpRequest request = forumTestRequest("POST", target, this.tokenOf(as), forumTestForm(fields));
+    http::HttpHeader origin;
+    origin.name = "origin";
+    origin.value = this.config.site;
+    request.headers.push_back(origin);
+    return this.send(request);
+  }
+
+  http::HttpResponse send(const http::HttpRequest& request)
+  {
+    Forum forum(this.config, this.db);
+    http::HttpResponse response;
+    forum.handle(request, response);
+    for (const ForumMail& mail : forum.outbox)
+      this.outbox.push_back(mail);
+    return response;
+  }
+
+  // The number at the end of a redirect's Location, after prefix: the post or topic it made.
+  i64 madeAt(const http::HttpResponse& response, std::StringView prefix) const
+  {
+    const std::String* location = response.header("location");
+    require(response.status == 303 && location, response.status, " ", response.body);
+    std::StringView at = *location;
+    require(at.startsWith(prefix), at);
+    return forumId(at.substr(prefix.size()));
+  }
+
+  i64 count(std::Text sql) { return forumInteger(this.db.scalar(sql)); }
+
+  ForumConfig config;
+  mariadb::MariaDbConnection db;
+  std::Vector<ForumMail> outbox;
+};
+
+test std::String forumTestEnvironment(const char* name)
+{
+  const char* value = std::getenv(name);
+  return value ? std::String(std::StringView(value)) : std::String();
+}
+
+// The forum's settings for the test: a database and an accounts directory of its own, mail kept, no pace between posts.
+test ForumConfig forumTestConfig(std::StringView test)
+{
+  ForumConfig config;
+  config.database.port = i32(forumInteger(std::Optional<std::String>(forumTestEnvironment("MARIADB_TEST_PORT"))));
+  config.database.user = forumTestEnvironment("MARIADB_TEST_USER");
+  config.database.password = forumTestEnvironment("MARIADB_TEST_PASSWORD");
+  config.database.database = std::toString(forumTestEnvironment("MARIADB_TEST_DATABASE"), "_", test);
+  config.accounts = (std::filesystem::temp_directory_path() / std::filesystem::path(std::toString("kpp-forum-", test))).string();
+  config.site = "https://kpp.test";
+  config.keepMail = true;
+  config.secondsBetweenPosts = 0;
+  return config;
+}
+
+// A connection to the test's database, made empty: the user needs every right on databases whose names start with
+// MARIADB_TEST_DATABASE and an underscore, and MARIADB_TEST_DATABASE itself need not exist (the connection names no
+// database until the test's is made).
+test mariadb::MariaDbConnection forumTestDatabase(const ForumConfig& config)
+{
+  mariadb::MariaDbOptions options = config.database;
+  options.database.clear();
+  mariadb::MariaDbConnection db = mariadb::MariaDbConnection::connect(options);
+  db.query("DROP DATABASE IF EXISTS `", config.database.database, "`");
+  db.query("CREATE DATABASE `", config.database.database, "` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+  db.query("USE `", config.database.database, "`");
+  return db;
+}
+
+test http::HttpRequest forumTestRequest(std::StringView method, std::StringView target, std::StringView token,
+                                        std::StringView body)
+{
+  http::HttpRequest request;
+  request.method = std::String(method);
+  request.target = std::String(target);
+  u64 question = target.find('?');
+  request.path = std::String(question == std::StringView::npos ? target : target.substr(0, question));
+  request.query = question == std::StringView::npos ? std::String() : std::String(target.substr(question + 1));
+  request.parameters = url::parseUrlQuery(request.query);
+  request.remoteAddress = "192.0.2.1";
+  if (!token.empty())
+  {
+    http::HttpHeader cookie;
+    cookie.name = "cookie";
+    cookie.value = std::toString("theme=dark; session=", token);
+    request.headers.push_back(cookie);
+  }
+  if (method == "POST")
+  {
+    http::HttpHeader type;
+    type.name = "content-type";
+    type.value = "application/x-www-form-urlencoded";
+    request.headers.push_back(type);
+    request.body = std::String(body);
+  }
+  return request;
+}
+
+// name=value&..., each value URL-encoded.
+test std::String forumTestForm(const std::Vector<std::String>& fields)
+{
+  std::String body;
+  for (u64 i = 0; i + 1 < fields.size(); i += 2)
+  {
+    if (!body.empty())
+      body << "&";
+    body << fields[i] << "=" << url::urlEncode(fields[i + 1]);
+  }
+  return body;
+}
+
+test void forumTestWrite(const std::String& path, std::StringView text)
+{
+  FILE* file = fopen(path.c_str(), "wb");
+  require(file, "cannot write ", path);
+  fwrite(text.data(), 1, text.size(), file);
+  fclose(file);
+}

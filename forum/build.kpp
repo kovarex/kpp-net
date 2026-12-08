@@ -1,0 +1,10 @@
+// forum: kpp.net's forum, forum.cgi (README.md). `kpp` here builds it, `kpp --test` runs its tests, which need a
+// MariaDB server (README.md, "Building and testing"). The official libraries come with kpp (its libraries/ directory).
+void build(Project& project)
+{
+  project.minimumKpp = "0.2.2294"; // markdown's safe and linkRel
+  Executable& forum = project.executable("forum", {"src"});
+  forum.argument("--this-reference"); // `this` is the object, written `this.x` and `&this` (kpp's design.md 23d)
+  for (std::StringView name : {"json", "http", "url", "sha256", "base64", "html", "markdown", "mariadb"})
+    forum.use(name);
+}
