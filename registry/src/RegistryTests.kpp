@@ -1007,8 +1007,8 @@ suite Publishing
     check(mail.subject == "kpp.net code for greet 1.0.0#0: " + registryShownCode(code), mail.subject);
     std::String fingerprint = SshKey::parse(registryReadFile("fixture/keys/alice.pub")).fingerprint();
     check(has(mail.text, std::toString("signed with your key ", fingerprint, ", at ")), mail.text);
-    check(has(mail.text, "https://registry.test/registry.cgi/account/confirm?name=greet, within 7 days:\n\n" +
-                           registryShownCode(code) + "\n"),
+    check(has(mail.text, "To publish it, type this code on https://registry.test/registry.cgi/account/confirm?name=greet within 7 "
+                         "days:\n\n" + registryShownCode(code) + "\n"),
           mail.text);
     check(!has(mail.text, "an admin"), mail.text);
     for (std::StringView file : {"pending.json", "release.json", "release.zip", "release.sig", "release.manifest"})
@@ -1185,9 +1185,7 @@ suite Publishing
     check(account.status == 200, account.body);
     check(has(account.body, "<h2>Releases that wait</h2>"), account.body);
     check(has(account.body, "<strong>greet 1.0.0#0</strong>, sent "), account.body);
-    check(has(account.body, "waits for alice&#39;s code and an admin&#39;s approval of the new name greet.") ||
-            has(account.body, "waits for alice's code and an admin's approval of the new name greet."),
-          account.body);
+    check(has(account.body, "type the code kpp.net mailed you; an admin also approves the new name greet."), account.body);
     check(has(account.body, "<form method=\"post\" action=\"/registry.cgi/account/confirm\"><input type=\"hidden\" name=\"name\" "
                             "value=\"greet\">"),
           account.body);
@@ -1205,6 +1203,9 @@ suite Publishing
     check(confirmed.status == 200, confirmed.body);
     check(has(confirmed.body, "<h1>Confirmed</h1>"), confirmed.body);
     check(registry.outbox.back().to == "bob@fixture.test");
+    http::HttpResponse waits = page(registry, "GET", "/registry.cgi/account", {}, alice);
+    check(has(waits.body, "you confirmed it, and it waits for an admin to approve the new name greet."), waits.body);
+    check(!has(waits.body, "name=\"code\""), waits.body);
 
     http::HttpResponse notAdmin =
       page(registry, "POST", "/registry.cgi/account/approve", {"form", formOf(registry, alice), "name", "greet"}, alice);

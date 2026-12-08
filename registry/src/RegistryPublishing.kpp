@@ -91,8 +91,8 @@ struct RegistryPublishing
     mail.subject = std::toString("kpp.net code for ", pending.shown(), ": ", registryShownCode(code));
     mail.text = std::toString("kpp.net received ", pending.shown(), " (", pending.tree, ") from kpp publish, signed with your key ",
                               pending.key, pending.computer.empty() ? "" : " of ", pending.computer, ", at ", pending.sent,
-                              ".\n\nIt is published once you type this code where kpp publish asks for it, or on ",
-                              this.confirmPage(pending.name), ", within 7 days:\n\n", registryShownCode(code), "\n\n",
+                              ".\n\nTo publish it, type this code on ", this.confirmPage(pending.name), " within 7 days:\n\n",
+                              registryShownCode(code), "\n\n",
                               pending.waitsForAdmin()
                                 ? std::toString(pending.name, " is a new library on kpp.net, so an admin of kpp.net also approves ",
                                                 "its name before it is served.\n\n")

@@ -371,8 +371,7 @@ struct RegistryAccountPages
     {
       if (p.publisher == m.name)
         waiting << registryWaitingItem.render(
-          {{"release", p.shown()}, {"sent", registryShownTime(p.sent)}, {"key", p.key},
-           {"state", p.state().empty() ? std::String("it is published once kpp.net gets to it") : p.state()},
+          {{"release", p.shown()}, {"sent", registryShownTime(p.sent)}, {"key", p.key}, {"state", this.ownState(p)},
            {"confirm", p.confirmed.empty() ? registryCodeForm.render({{"action", this.base + "/account/confirm"}, {"name", p.name}})
                                            : html::SafeHtml()},
            {"discard", this.base + "/account/discard"}, {"form", session.form}, {"name", p.name}});
@@ -411,6 +410,16 @@ struct RegistryAccountPages
                  {"approvals", approvals.str().empty() ? html::SafeHtml() : registryApprovalSection.render({{"items", approvals}})},
                  {"keys", keys}, {"libraries", libraries}, {"signOut", this.base + "/account/sign-out"},
                  {"form", session.form}}));
+  }
+
+  // What a release of the signed-in account waits for, as its own page says it.
+  std::String ownState(const RegistryPending& p) const
+  {
+    if (!p.confirmed.empty())
+      return std::toString("you confirmed it, and it waits for an admin to approve the new name ", p.name);
+    if (p.waitsForAdmin())
+      return std::toString("type the code kpp.net mailed you; an admin also approves the new name ", p.name);
+    return "type the code kpp.net mailed you";
   }
 
   // GET /account/confirm?name=NAME, the page a release's mail links to: the release that waits, and a field for its code,
