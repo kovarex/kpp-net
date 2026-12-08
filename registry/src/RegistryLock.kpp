@@ -6,7 +6,7 @@ public:
   RegistryLock(const std::String& path) : path(path)
   {
     std::filesystem::path directory(path);
-    std::filesystem::create_directories(directory.parent_path());
+    registryMakeDirectories(directory.parent_path());
     for (i32 attempt = 0;; ++attempt)
     {
       std::ErrorCode ec;

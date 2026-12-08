@@ -162,7 +162,9 @@ app").
      you are in, and are group-writable, as
      [NFS's FAQ](https://faq.nearlyfreespeech.net/section/programming/writingfiles) has it for what
      the web server writes; registry.cgi writes with umask 002, so that what it writes stays yours to
-     change. `/home/public/registry` is the store,
+     change. NFS's storage gives a new file its maker's group, not its directory's, so registry.cgi
+     gives each directory and file it makes, `init`'s included, the group of the directory it is in.
+     `/home/public/registry` is the store,
      which the web serves; `/home/protected/registry` holds the accounts (the maintainers, who
      maintains each name, the lock), which the web does not serve.
    - `init` makes the store's `index/`, `archives/` and `log/`, its `index/config.json` (which names

@@ -117,13 +117,18 @@ chown "$admin:$admin" "$home/public" "$home/protected"
 install -o "$admin" -g "$admin" -m 755 "$here/../build/release/registry" "$home/public/registry.cgi"
 
 step "the admin's commands, as RUNBOOK.md has them"
-# The two directories the web server's user writes in, of its group. On FreeBSD a new file takes its directory's
-# group; on Linux the setgid bit makes it so.
+# The two directories the web server's user writes in, of its group. NFS's storage gives a new file its maker's group,
+# not its directory's (FreeBSD's own file systems would), and so does Linux without the setgid bit: registry.cgi gives
+# what it makes its directory's group itself.
 as_admin mkdir "$home/public/registry" "$home/protected/registry"
 as_admin chgrp "$web" "$home/public/registry" "$home/protected/registry"
-as_admin chmod 2775 "$home/public/registry" "$home/protected/registry"
+as_admin chmod 775 "$home/public/registry" "$home/protected/registry"
 as_admin "$home/public/registry.cgi" init >"$work/out"
 has "wrote $home/public/registry/index/config.json" "$work/out"
+for made in public/registry/index public/registry/archives public/registry/log public/registry/index/config.json \
+  public/registry/.htaccess protected/registry/maintainers protected/registry/names; do
+  [ "$(stat -c %G "$home/$made")" = "$web" ] || fail "init made $made of the group $(stat -c %G "$home/$made"), not $web"
+done
 as_admin "$home/public/registry.cgi" init >"$work/out"
 has "set up already" "$work/out"
 for who in alice bob carol; do
@@ -133,6 +138,8 @@ as_admin "$home/public/registry.cgi" maintainer alice --email alice@example.inva
   --admin >"$work/out"
 has "added the maintainer alice (admin), 1 key(s)" "$work/out"
 as_admin "$home/public/registry.cgi" maintainer bob --email bob@example.invalid --key "$(cat "$work/keys/bob.pub")" >/dev/null
+[ "$(stat -c %G:%a "$home/protected/registry/maintainers/alice.json")" = "$web:664" ] ||
+  fail "maintainers/alice.json is $(stat -c %G:%a "$home/protected/registry/maintainers/alice.json"), not $web:664"
 # (carol has a key, and is no maintainer)
 
 step "Apache on $url"

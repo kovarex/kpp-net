@@ -17,7 +17,7 @@ struct Registry
     for (const std::String& directory : directories)
       if (!std::filesystem::is_directory(std::filesystem::path(directory)))
       {
-        std::filesystem::create_directories(std::filesystem::path(directory));
+        registryMakeDirectories(std::filesystem::path(directory));
         made << "made " << directory << "\n";
       }
     std::String config = this.store + "/index/config.json";
@@ -75,11 +75,21 @@ struct Registry
     catch (const RegistryError& e)
     {
       response.status = e.status;
+      response.setHeader("Content-Type", "text/plain; charset=utf-8");
       response.body = std::toString("error: ", e.what(), "\n");
     }
     catch (const http::HttpError& e)
     {
       response.status = e.status;
+      response.setHeader("Content-Type", "text/plain; charset=utf-8");
+      response.body = std::toString("error: ", e.what(), "\n");
+    }
+    catch (const std::Exception& e)
+    {
+      // Anything else (a file system call that failed): the reason for kpp publish to print, and for the server's log.
+      fprintf(stderr, "registry.cgi: %s\n", e.what());
+      response.status = 500;
+      response.setHeader("Content-Type", "text/plain; charset=utf-8");
       response.body = std::toString("error: ", e.what(), "\n");
     }
   }
