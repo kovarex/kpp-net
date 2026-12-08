@@ -116,6 +116,12 @@ Libraries, Ideas and Off topic.
   kpp's Windows package, which carries FreeBSD's sysroot. CI builds it from every master that passes and publishes it
   beside registry.cgi in the release kpp-net-<run>, as kpp-net-forum.tar.gz, which kpp's kpp-deploy.sh installs on
   kpp.net ([../RUNBOOK.md](../RUNBOOK.md), step 9).
+- [try/run.sh](try/run.sh) puts the forum on your own computer, to try it before kpp.net has it: forum.cgi and
+  registry.cgi under an Apache and a MariaDB server of their own, run as you and listening on 127.0.0.1 only.
+  `try/run.sh build [KPP]` builds them, `try/run.sh start` sets the site up the first time and prints its address
+  (http://localhost:8445/forum/); its mails are kept, not sent, and its page /mail/ shows them, so any email address
+  signs in. `try/run.sh moderator NAME` makes an account a moderator, `stop` stops it and `reset` deletes its data. It
+  needs Apache 2.4, MariaDB's server and client, curl and python3 (Arch: `pacman -S apache mariadb curl python`).
 - [e2e/run.sh](e2e/run.sh) `KPP`, as root on Linux, with the `MARIADB_TEST_*` variables, runs forum.cgi and
   registry.cgi under an Apache that is set up as NFS's (the CGI programs run as the web server's user, the admin's
   commands as another user of its group, the configuration of mode 640): three accounts sign in on registry.cgi's
