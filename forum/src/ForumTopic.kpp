@@ -1,0 +1,20 @@
+// A topic: its title, who started it, its first and last visible post, and what moderators set.
+struct ForumTopic
+{
+  i64 id = 0;
+  i64 board = 0;
+  std::String title;
+  std::String author;
+  std::String created;
+  i64 firstPost = 0;
+  i64 lastPost = 0;       // 0 while none is visible (a new account's topic waiting for approval)
+  std::String lastAuthor;
+  std::String lastTime;
+  i64 replies = 0;
+  i64 views = 0;
+  bool sticky = false;
+  bool locked = false;
+  bool approved = true;
+  bool deleted = false;
+  bool unread = false;
+};

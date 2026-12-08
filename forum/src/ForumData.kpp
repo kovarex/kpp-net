@@ -1,0 +1,565 @@
+// The forum's database (migrations/): what the pages read and the changes they make. Every text goes in through
+// forumQuote and every number is an i64, so nothing a visitor typed becomes SQL.
+struct ForumData
+{
+  ForumData(mariadb::MariaDbConnection& db) : db(&db) {}
+
+  // The signed-in visitor's standing, their row made on their first visit, when every post so far counts as read.
+  void load(ForumVisitor& visitor)
+  {
+    if (!visitor.signedIn())
+      return;
+    this.db->query("INSERT IGNORE INTO forum_user (name, joined, read_before) VALUES (", forumQuote(visitor.name),
+                   ", UTC_TIMESTAMP(), (SELECT COALESCE(MAX(id), 0) FROM forum_post))");
+    mariadb::MariaDbResult r =
+      this.db->query("SELECT moderator, banned, approved_posts, read_before FROM forum_user WHERE name = ",
+                     forumQuote(visitor.name));
+    visitor.moderator = forumFlag(r.at(0, "moderator"));
+    visitor.banned = forumFlag(r.at(0, "banned"));
+    visitor.approvedPosts = forumInteger(r.at(0, "approved_posts"));
+    visitor.readBefore = forumInteger(r.at(0, "read_before"));
+  }
+
+  // Every board, in its category's order and then its own, with its last post.
+  std::Vector<ForumBoard> boards()
+  {
+    mariadb::MariaDbResult r = this.db->query(
+      "SELECT b.id, b.category_id, c.name AS category, b.name, b.description, b.locked, b.topic_count, b.post_count, "
+      "b.last_post_id, p.topic_id AS last_topic, t.title AS last_title, p.author AS last_author, p.created AS last_time "
+      "FROM forum_board b JOIN forum_category c ON c.id = b.category_id "
+      "LEFT JOIN forum_post p ON p.id = b.last_post_id LEFT JOIN forum_topic t ON t.id = p.topic_id "
+      "ORDER BY c.position, c.id, b.position, b.id");
+    std::Vector<ForumBoard> boards;
+    for (u64 i = 0; i < r.size(); ++i)
+      boards.push_back(this.boardOf(r, i));
+    return boards;
+  }
+
+  std::Optional<ForumBoard> board(i64 id)
+  {
+    mariadb::MariaDbResult r = this.db->query(
+      "SELECT b.id, b.category_id, c.name AS category, b.name, b.description, b.locked, b.topic_count, b.post_count, "
+      "b.last_post_id, NULL AS last_topic, NULL AS last_title, NULL AS last_author, NULL AS last_time "
+      "FROM forum_board b JOIN forum_category c ON c.id = b.category_id WHERE b.id = ", id);
+    if (r.empty())
+      return std::Optional<ForumBoard>();
+    return std::Optional<ForumBoard>(this.boardOf(r, 0));
+  }
+
+  ForumBoard boardOf(const mariadb::MariaDbResult& r, u64 i) const
+  {
+    ForumBoard b;
+    b.id = forumInteger(r.at(i, "id"));
+    b.category = forumInteger(r.at(i, "category_id"));
+    b.categoryName = r.text(i, "category");
+    b.name = r.text(i, "name");
+    b.description = r.text(i, "description");
+    b.locked = forumFlag(r.at(i, "locked"));
+    b.topics = forumInteger(r.at(i, "topic_count"));
+    b.posts = forumInteger(r.at(i, "post_count"));
+    b.last.post = forumInteger(r.at(i, "last_post_id"));
+    b.last.topic = forumInteger(r.at(i, "last_topic"));
+    b.last.title = r.at(i, "last_title").value_or(std::String());
+    b.last.author = r.at(i, "last_author").value_or(std::String());
+    b.last.time = r.at(i, "last_time").value_or(std::String());
+    return b;
+  }
+
+  // The boards with a topic whose last post the visitor has not read.
+  std::Vector<i64> unreadBoards(const ForumVisitor& visitor)
+  {
+    std::Vector<i64> boards;
+    if (!visitor.signedIn())
+      return boards;
+    mariadb::MariaDbResult r = this.db->query("SELECT DISTINCT t.board_id FROM forum_topic t ", this.readJoin(visitor),
+                                              "WHERE t.deleted = 0 AND t.approved = 1 AND ", this.unread(visitor));
+    for (u64 i = 0; i < r.size(); ++i)
+      boards.push_back(forumInteger(r.at(i, "board_id")));
+    return boards;
+  }
+
+  // A board's topics on one page: stickies first, then by their last post. A topic waiting for approval shows to its
+  // author and the moderators only.
+  std::Vector<ForumTopic> topics(i64 board, const ForumVisitor& visitor, i64 offset, i64 count)
+  {
+    mariadb::MariaDbResult r = this.db->query(
+      "SELECT t.id, t.board_id, t.title, t.author, t.created, t.first_post_id, t.last_post_id, t.reply_count, t.view_count, "
+      "t.sticky, t.locked, t.approved, t.deleted, p.author AS last_author, p.created AS last_time, ",
+      visitor.signedIn() ? this.unread(visitor) : std::String("0"), " AS unread FROM forum_topic t ",
+      "LEFT JOIN forum_post p ON p.id = t.last_post_id ", this.readJoin(visitor), "WHERE t.board_id = ", board,
+      " AND t.deleted = 0 AND ", this.visibleTopic(visitor),
+      " ORDER BY t.sticky DESC, COALESCE(t.last_post_id, t.first_post_id) DESC LIMIT ", count, " OFFSET ", offset);
+    std::Vector<ForumTopic> topics;
+    for (u64 i = 0; i < r.size(); ++i)
+      topics.push_back(this.topicOf(r, i));
+    return topics;
+  }
+
+  i64 topicCount(i64 board, const ForumVisitor& visitor)
+  {
+    return forumInteger(this.db->scalar("SELECT COUNT(*) FROM forum_topic t WHERE t.board_id = ", board,
+                                        " AND t.deleted = 0 AND ", this.visibleTopic(visitor)));
+  }
+
+  std::Optional<ForumTopic> topic(i64 id)
+  {
+    mariadb::MariaDbResult r = this.db->query(
+      "SELECT t.id, t.board_id, t.title, t.author, t.created, t.first_post_id, t.last_post_id, t.reply_count, t.view_count, "
+      "t.sticky, t.locked, t.approved, t.deleted, p.author AS last_author, p.created AS last_time, 0 AS unread "
+      "FROM forum_topic t LEFT JOIN forum_post p ON p.id = t.last_post_id WHERE t.id = ", id);
+    if (r.empty())
+      return std::Optional<ForumTopic>();
+    return std::Optional<ForumTopic>(this.topicOf(r, 0));
+  }
+
+  ForumTopic topicOf(const mariadb::MariaDbResult& r, u64 i) const
+  {
+    ForumTopic t;
+    t.id = forumInteger(r.at(i, "id"));
+    t.board = forumInteger(r.at(i, "board_id"));
+    t.title = r.text(i, "title");
+    t.author = r.text(i, "author");
+    t.created = r.text(i, "created");
+    t.firstPost = forumInteger(r.at(i, "first_post_id"));
+    t.lastPost = forumInteger(r.at(i, "last_post_id"));
+    t.lastAuthor = r.at(i, "last_author").value_or(std::String());
+    t.lastTime = r.at(i, "last_time").value_or(std::String());
+    t.replies = forumInteger(r.at(i, "reply_count"));
+    t.views = forumInteger(r.at(i, "view_count"));
+    t.sticky = forumFlag(r.at(i, "sticky"));
+    t.locked = forumFlag(r.at(i, "locked"));
+    t.approved = forumFlag(r.at(i, "approved"));
+    t.deleted = forumFlag(r.at(i, "deleted"));
+    t.unread = forumFlag(r.at(i, "unread"));
+    return t;
+  }
+
+  // A topic's posts on one page, oldest first. A post waiting for approval shows to its author and the moderators.
+  std::Vector<ForumPost> posts(i64 topic, const ForumVisitor& visitor, i64 offset, i64 count)
+  {
+    mariadb::MariaDbResult r = this.db->query(
+      "SELECT p.id, p.topic_id, p.author, p.created, p.edited, p.edited_by, p.body, p.approved, p.deleted, "
+      "u.post_count, u.joined, u.moderator FROM forum_post p LEFT JOIN forum_user u ON u.name = p.author "
+      "WHERE p.topic_id = ", topic, " AND p.deleted = 0 AND ", this.visiblePost(visitor), " ORDER BY p.id LIMIT ", count,
+      " OFFSET ", offset);
+    std::Vector<ForumPost> posts;
+    for (u64 i = 0; i < r.size(); ++i)
+      posts.push_back(this.postOf(r, i));
+    return posts;
+  }
+
+  i64 postCount(i64 topic, const ForumVisitor& visitor)
+  {
+    return forumInteger(this.db->scalar("SELECT COUNT(*) FROM forum_post p WHERE p.topic_id = ", topic, " AND p.deleted = 0 AND ",
+                                        this.visiblePost(visitor)));
+  }
+
+  // How many of the topic's posts the visitor sees before this one: where it is on the topic's pages.
+  i64 postsBefore(i64 topic, i64 post, const ForumVisitor& visitor)
+  {
+    return forumInteger(this.db->scalar("SELECT COUNT(*) FROM forum_post p WHERE p.topic_id = ", topic, " AND p.id < ", post,
+                                        " AND p.deleted = 0 AND ", this.visiblePost(visitor)));
+  }
+
+  std::Optional<ForumPost> post(i64 id)
+  {
+    mariadb::MariaDbResult r = this.db->query(
+      "SELECT p.id, p.topic_id, p.author, p.created, p.edited, p.edited_by, p.body, p.approved, p.deleted, "
+      "u.post_count, u.joined, u.moderator FROM forum_post p LEFT JOIN forum_user u ON u.name = p.author WHERE p.id = ", id);
+    if (r.empty())
+      return std::Optional<ForumPost>();
+    return std::Optional<ForumPost>(this.postOf(r, 0));
+  }
+
+  ForumPost postOf(const mariadb::MariaDbResult& r, u64 i) const
+  {
+    ForumPost p;
+    p.id = forumInteger(r.at(i, "id"));
+    p.topic = forumInteger(r.at(i, "topic_id"));
+    p.author = r.text(i, "author");
+    p.created = r.text(i, "created");
+    p.edited = r.at(i, "edited").value_or(std::String());
+    p.editedBy = r.at(i, "edited_by").value_or(std::String());
+    p.body = r.text(i, "body");
+    p.approved = forumFlag(r.at(i, "approved"));
+    p.deleted = forumFlag(r.at(i, "deleted"));
+    p.authorPosts = forumInteger(r.at(i, "post_count"));
+    p.authorJoined = r.at(i, "joined").value_or(std::String());
+    p.authorModerator = forumFlag(r.at(i, "moderator"));
+    return p;
+  }
+
+  // A new topic and its first post, in one transaction; the topic's id.
+  i64 addTopic(i64 board, std::StringView author, std::StringView title, std::StringView body, bool approved)
+  {
+    this.db->begin();
+    try
+    {
+      i64 topic = i64(this.db->query("INSERT INTO forum_topic (board_id, title, author, created, approved) VALUES (", board, ", ",
+                                     forumQuote(title), ", ", forumQuote(author), ", UTC_TIMESTAMP(), ", approved ? 1 : 0, ")")
+                        .insertId);
+      i64 post = this.insertPost(topic, author, body, approved);
+      this.db->query("UPDATE forum_topic SET first_post_id = ", post, " WHERE id = ", topic);
+      this.db->commit();
+      this.refresh(topic);
+      return topic;
+    }
+    catch (const std::Exception& e)
+    {
+      this.db->rollback();
+      throw;
+    }
+  }
+
+  // A reply; the post's id.
+  i64 addPost(i64 topic, std::StringView author, std::StringView body, bool approved)
+  {
+    i64 post = this.insertPost(topic, author, body, approved);
+    this.refresh(topic);
+    return post;
+  }
+
+  i64 insertPost(i64 topic, std::StringView author, std::StringView body, bool approved)
+  {
+    i64 post = i64(this.db->query("INSERT INTO forum_post (topic_id, author, created, body, approved) VALUES (", topic, ", ",
+                                  forumQuote(author), ", UTC_TIMESTAMP(), ", forumQuote(body), ", ", approved ? 1 : 0, ")")
+                     .insertId);
+    this.db->query("UPDATE forum_user SET last_post = UTC_TIMESTAMP() WHERE name = ", forumQuote(author));
+    return post;
+  }
+
+  // Seconds since the account's last post; a large number when it has none.
+  i64 secondsSinceLastPost(std::StringView name)
+  {
+    return forumInteger(this.db->scalar("SELECT COALESCE(TIMESTAMPDIFF(SECOND, last_post, UTC_TIMESTAMP()), 1000000000) ",
+                                        "FROM forum_user WHERE name = ", forumQuote(name)));
+  }
+
+  i64 waitingPostsOf(std::StringView name)
+  {
+    return forumInteger(this.db->scalar("SELECT COUNT(*) FROM forum_post WHERE author = ", forumQuote(name),
+                                        " AND approved = 0 AND deleted = 0"));
+  }
+
+  void editPost(i64 post, std::StringView body, std::StringView editor)
+  {
+    this.db->query("UPDATE forum_post SET body = ", forumQuote(body),
+                   ", edited = UTC_TIMESTAMP(), edited_by = ", forumQuote(editor), " WHERE id = ", post);
+  }
+
+  void retitle(i64 topic, std::StringView title)
+  {
+    this.db->query("UPDATE forum_topic SET title = ", forumQuote(title), " WHERE id = ", topic);
+  }
+
+  void deletePost(i64 post, i64 topic)
+  {
+    this.db->query("UPDATE forum_post SET deleted = 1 WHERE id = ", post);
+    this.refresh(topic);
+  }
+
+  void deleteTopic(i64 topic)
+  {
+    this.db->query("UPDATE forum_topic SET deleted = 1 WHERE id = ", topic);
+    this.refresh(topic);
+  }
+
+  // A moderator's approval of a post, and of its topic when it is the first; the account's later posts need none.
+  void approve(const ForumPost& post, const ForumTopic& topic)
+  {
+    this.db->query("UPDATE forum_post SET approved = 1 WHERE id = ", post.id);
+    if (topic.firstPost == post.id)
+      this.db->query("UPDATE forum_topic SET approved = 1 WHERE id = ", topic.id);
+    this.db->query("UPDATE forum_user SET approved_posts = approved_posts + 1 WHERE name = ", forumQuote(post.author));
+    this.refresh(topic.id);
+  }
+
+  void setTopicFlag(i64 topic, std::StringView column, bool on)
+  {
+    if (column != "locked" && column != "sticky")
+      throw ForumError(500, std::toString("no topic flag ", column));
+    this.db->query("UPDATE forum_topic SET ", column, " = ", on ? 1 : 0, " WHERE id = ", topic);
+  }
+
+  void moveTopic(const ForumTopic& topic, i64 board)
+  {
+    this.db->query("UPDATE forum_topic SET board_id = ", board, " WHERE id = ", topic.id);
+    this.refresh(topic.id);
+    this.refreshBoard(topic.board);
+  }
+
+  // A topic's last visible post and reply count, then its board's counts and its authors' post counts: after every
+  // change to which posts are visible.
+  void refresh(i64 topic)
+  {
+    this.db->query("UPDATE forum_topic t SET last_post_id = (SELECT MAX(p.id) FROM forum_post p WHERE p.topic_id = t.id AND ",
+                   "p.deleted = 0 AND p.approved = 1), reply_count = (SELECT GREATEST(COUNT(*) - 1, 0) FROM forum_post p ",
+                   "WHERE p.topic_id = t.id AND p.deleted = 0 AND p.approved = 1) WHERE t.id = ", topic);
+    this.refreshBoard(forumInteger(this.db->scalar("SELECT board_id FROM forum_topic WHERE id = ", topic)));
+    this.db
+      ->query("UPDATE forum_user u SET post_count = (SELECT COUNT(*) FROM forum_post p JOIN forum_topic t ON t.id = p.topic_id ",
+              "WHERE p.author = u.name AND p.deleted = 0 AND p.approved = 1 AND t.deleted = 0 AND t.approved = 1) ",
+              "WHERE u.name IN (SELECT DISTINCT author FROM forum_post WHERE topic_id = ", topic, ")");
+  }
+
+  void refreshBoard(i64 board)
+  {
+    this.db
+      ->query("UPDATE forum_board b SET ",
+              "topic_count = (SELECT COUNT(*) FROM forum_topic t WHERE t.board_id = b.id AND t.deleted = 0 AND t.approved = 1), ",
+              "post_count = (SELECT COALESCE(SUM(t.reply_count + 1), 0) FROM forum_topic t WHERE t.board_id = b.id ",
+              "AND t.deleted = 0 AND t.approved = 1 AND t.last_post_id IS NOT NULL), ",
+              "last_post_id = (SELECT MAX(t.last_post_id) FROM forum_topic t WHERE t.board_id = b.id AND t.deleted = 0 ",
+              "AND t.approved = 1) WHERE b.id = ", board);
+  }
+
+  // The first post of the topic the visitor has not read, 0 when they read them all.
+  i64 firstUnread(i64 topic, const ForumVisitor& visitor)
+  {
+    if (!visitor.signedIn())
+      return 0;
+    return forumInteger(this.db->scalar(
+      "SELECT MIN(p.id) FROM forum_post p WHERE p.topic_id = ", topic, " AND p.deleted = 0 AND ", this.visiblePost(visitor),
+      " AND p.id > GREATEST(", visitor.readBefore, ", COALESCE((SELECT r.last_post_id FROM forum_read r WHERE r.name = ",
+      forumQuote(visitor.name), " AND r.topic_id = ", topic, "), 0))"));
+  }
+
+  // What waits for the moderators: posts to approve and reports to close.
+  i64 waitingCount()
+  {
+    return forumInteger(this.db->scalar("SELECT (SELECT COUNT(*) FROM forum_post p JOIN forum_topic t ON t.id = p.topic_id ",
+                                        "WHERE p.approved = 0 AND p.deleted = 0 AND t.deleted = 0) + ",
+                                        "(SELECT COUNT(*) FROM forum_report WHERE closed_by IS NULL)"));
+  }
+
+  void countView(i64 topic) { this.db->query("UPDATE forum_topic SET view_count = view_count + 1 WHERE id = ", topic); }
+
+  // The visitor read the topic up to this post: it is no longer unread, and its next reply mails them again.
+  void markRead(std::StringView name, i64 topic, i64 post)
+  {
+    this.db->query("INSERT INTO forum_read (name, topic_id, last_post_id) VALUES (", forumQuote(name), ", ", topic, ", ", post,
+                   ") ON DUPLICATE KEY UPDATE last_post_id = GREATEST(last_post_id, VALUES(last_post_id))");
+    this.db->query("UPDATE forum_watch SET notified = 0 WHERE name = ", forumQuote(name), " AND topic_id = ", topic);
+  }
+
+  void markAllRead(std::StringView name)
+  {
+    this.db->query("UPDATE forum_user SET read_before = (SELECT COALESCE(MAX(id), 0) FROM forum_post) WHERE name = ",
+                   forumQuote(name));
+    this.db->query("DELETE FROM forum_read WHERE name = ", forumQuote(name));
+  }
+
+  void watch(std::StringView name, i64 topic, bool on)
+  {
+    if (on)
+      this.db->query("INSERT IGNORE INTO forum_watch (name, topic_id) VALUES (", forumQuote(name), ", ", topic, ")");
+    else
+      this.db->query("DELETE FROM forum_watch WHERE name = ", forumQuote(name), " AND topic_id = ", topic);
+  }
+
+  bool watching(std::StringView name, i64 topic)
+  {
+    return forumInteger(this.db->scalar("SELECT COUNT(*) FROM forum_watch WHERE name = ", forumQuote(name), " AND topic_id = ",
+                                        topic)) > 0;
+  }
+
+  // Who follows the topic, but its poster, and has had no mail about it since they last read it.
+  std::Vector<std::String> toNotify(i64 topic, std::StringView poster)
+  {
+    mariadb::MariaDbResult r =
+      this.db->query("SELECT w.name FROM forum_watch w JOIN forum_user u ON u.name = w.name WHERE w.topic_id = ", topic,
+                     " AND w.notified = 0 AND u.banned = 0 AND w.name <> ", forumQuote(poster), " ORDER BY w.name");
+    std::Vector<std::String> names;
+    for (u64 i = 0; i < r.size(); ++i)
+      names.push_back(r.text(i, "name"));
+    return names;
+  }
+
+  void notified(std::StringView name, i64 topic)
+  {
+    this.db->query("UPDATE forum_watch SET notified = 1 WHERE name = ", forumQuote(name), " AND topic_id = ", topic);
+    this.db->query("INSERT INTO forum_mail (time, name) VALUES (UTC_TIMESTAMP(), ", forumQuote(name), ")");
+  }
+
+  i64 mailsLastHour()
+  {
+    return forumInteger(this.db->scalar("SELECT COUNT(*) FROM forum_mail WHERE time > UTC_TIMESTAMP() - INTERVAL 1 HOUR"));
+  }
+
+  std::Optional<ForumMember> member(std::StringView name)
+  {
+    mariadb::MariaDbResult r =
+      this.db->query("SELECT name, joined, post_count, moderator, banned FROM forum_user WHERE name = ", forumQuote(name));
+    if (r.empty())
+      return std::Optional<ForumMember>();
+    ForumMember m;
+    m.name = r.text(0, "name");
+    m.joined = r.text(0, "joined");
+    m.posts = forumInteger(r.at(0, "post_count"));
+    m.moderator = forumFlag(r.at(0, "moderator"));
+    m.banned = forumFlag(r.at(0, "banned"));
+    return std::Optional<ForumMember>(m);
+  }
+
+  void setMemberFlag(std::StringView name, std::StringView column, bool on)
+  {
+    if (column != "banned" && column != "moderator")
+      throw ForumError(500, std::toString("no member flag ", column));
+    this.db->query("INSERT IGNORE INTO forum_user (name, joined) VALUES (", forumQuote(name), ", UTC_TIMESTAMP())");
+    this.db->query("UPDATE forum_user SET ", column, " = ", on ? 1 : 0, " WHERE name = ", forumQuote(name));
+  }
+
+  // Posts as lists show them; where is the condition on p (the post) and t (its topic), order and limit follow it.
+  std::Vector<ForumPostLink> postLinks(std::Text where)
+  {
+    mariadb::MariaDbResult r = this.db->query("SELECT p.id, p.topic_id, t.title, p.author, p.created, p.body, p.approved ",
+                                              "FROM forum_post p JOIN forum_topic t ON t.id = p.topic_id WHERE ", where);
+    std::Vector<ForumPostLink> links;
+    for (u64 i = 0; i < r.size(); ++i)
+    {
+      ForumPostLink link;
+      link.post = forumInteger(r.at(i, "id"));
+      link.topic = forumInteger(r.at(i, "topic_id"));
+      link.title = r.text(i, "title");
+      link.author = r.text(i, "author");
+      link.time = r.text(i, "created");
+      link.body = r.text(i, "body");
+      link.approved = forumFlag(r.at(i, "approved"));
+      links.push_back(link);
+    }
+    return links;
+  }
+
+  std::Vector<ForumPostLink> recentPosts(std::StringView author, i64 count)
+  {
+    return this.postLinks(
+      std::toString("p.author = ", forumQuote(author), " AND ", FORUM_VISIBLE, " ORDER BY p.id DESC LIMIT ", count));
+  }
+
+  std::Vector<ForumPostLink> latestPosts(i64 count)
+  {
+    return this.postLinks(std::toString(FORUM_VISIBLE, " ORDER BY p.id DESC LIMIT ", count));
+  }
+
+  std::Vector<ForumPostLink> waitingPosts()
+  {
+    return this.postLinks("p.approved = 0 AND p.deleted = 0 AND t.deleted = 0 ORDER BY p.id LIMIT 100");
+  }
+
+  // The posts whose text or topic's title has the words, the best first (MariaDB's full-text search: words of three
+  // letters or more, common English words left out).
+  std::Vector<ForumPostLink> search(std::StringView words)
+  {
+    std::String against = std::toString(" AGAINST (", forumQuote(words), " IN NATURAL LANGUAGE MODE)");
+    return this.postLinks(std::toString(FORUM_VISIBLE, " AND (MATCH(p.body)", against, " OR MATCH(t.title)", against,
+                                        ") ORDER BY ", "MATCH(t.title)", against, " * 2 + MATCH(p.body)", against,
+                                        " DESC, p.id DESC LIMIT 50"));
+  }
+
+  void report(i64 post, std::StringView reporter, std::StringView reason)
+  {
+    this.db->query("INSERT INTO forum_report (post_id, reporter, reason, created) VALUES (", post, ", ", forumQuote(reporter),
+                   ", ", forumQuote(reason), ", UTC_TIMESTAMP())");
+  }
+
+  std::Vector<ForumReport> openReports()
+  {
+    mariadb::MariaDbResult r = this.db->query(
+      "SELECT r.id, r.reporter, r.reason, r.created AS reported, p.id AS post, p.topic_id, t.title, p.author, p.created, p.body, "
+      "p.approved FROM forum_report r JOIN forum_post p ON p.id = r.post_id JOIN forum_topic t ON t.id = p.topic_id "
+      "WHERE r.closed_by IS NULL ORDER BY r.id LIMIT 100");
+    std::Vector<ForumReport> reports;
+    for (u64 i = 0; i < r.size(); ++i)
+    {
+      ForumReport report;
+      report.id = forumInteger(r.at(i, "id"));
+      report.reporter = r.text(i, "reporter");
+      report.reason = r.text(i, "reason");
+      report.time = r.text(i, "reported");
+      report.post.post = forumInteger(r.at(i, "post"));
+      report.post.topic = forumInteger(r.at(i, "topic_id"));
+      report.post.title = r.text(i, "title");
+      report.post.author = r.text(i, "author");
+      report.post.time = r.text(i, "created");
+      report.post.body = r.text(i, "body");
+      report.post.approved = forumFlag(r.at(i, "approved"));
+      reports.push_back(report);
+    }
+    return reports;
+  }
+
+  void closeReport(i64 report, std::StringView by)
+  {
+    this.db->query("UPDATE forum_report SET closed_by = ", forumQuote(by), " WHERE id = ", report, " AND closed_by IS NULL");
+  }
+
+  // A moderator's action, in the log the moderation page shows.
+  void log(std::StringView moderator, std::StringView action, std::StringView target)
+  {
+    this.db->query("INSERT INTO forum_log (time, moderator, action, target) VALUES (UTC_TIMESTAMP(), ", forumQuote(moderator),
+                   ", ", forumQuote(action), ", ", forumQuote(forumCut(target, 300)), ")");
+  }
+
+  std::Vector<std::String> logLines(i64 count)
+  {
+    mariadb::MariaDbResult r =
+      this.db->query("SELECT time, moderator, action, target FROM forum_log ORDER BY id DESC LIMIT ", count);
+    std::Vector<std::String> lines;
+    for (u64 i = 0; i < r.size(); ++i)
+      lines.push_back(std::toString(forumShownTime(r.text(i, "time")), " ", r.text(i, "moderator"), " ", r.text(i, "action"), " ",
+                                    r.text(i, "target")));
+    return lines;
+  }
+
+  // The admin's commands (forum.cgi category, board).
+  i64 addCategory(std::StringView name, i64 position)
+  {
+    return i64(
+      this.db->query("INSERT INTO forum_category (name, position) VALUES (", forumQuote(name), ", ", position, ")").insertId);
+  }
+
+  i64 addBoard(i64 category, std::StringView name, std::StringView description, i64 position, bool locked)
+  {
+    return i64(this.db
+                 ->query("INSERT INTO forum_board (category_id, name, description, position, locked) VALUES (", category, ", ",
+                         forumQuote(name), ", ", forumQuote(description), ", ", position, ", ", locked ? 1 : 0, ")")
+                 .insertId);
+  }
+
+  // SQL on the visitor's view: p a post, t a topic, r their read mark of t (readJoin).
+  std::String visiblePost(const ForumVisitor& visitor) const
+  {
+    if (visitor.moderator)
+      return "TRUE";
+    if (visitor.signedIn())
+      return std::toString("(p.approved = 1 OR p.author = ", forumQuote(visitor.name), ")");
+    return "p.approved = 1";
+  }
+
+  std::String visibleTopic(const ForumVisitor& visitor) const
+  {
+    if (visitor.moderator)
+      return "TRUE";
+    if (visitor.signedIn())
+      return std::toString("(t.approved = 1 OR t.author = ", forumQuote(visitor.name), ")");
+    return "t.approved = 1";
+  }
+
+  std::String readJoin(const ForumVisitor& visitor) const
+  {
+    if (!visitor.signedIn())
+      return std::String();
+    return std::toString("LEFT JOIN forum_read r ON r.topic_id = t.id AND r.name = ", forumQuote(visitor.name), " ");
+  }
+
+  std::String unread(const ForumVisitor& visitor) const
+  {
+    return std::toString("(t.last_post_id IS NOT NULL AND t.last_post_id > GREATEST(", visitor.readBefore,
+                         ", COALESCE(r.last_post_id, 0)))");
+  }
+
+  mariadb::MariaDbConnection* db = nullptr;
+};
+
+// A post everyone sees: approved and not deleted, in a topic that is neither.
+const char* FORUM_VISIBLE = "p.deleted = 0 AND p.approved = 1 AND t.deleted = 0 AND t.approved = 1";

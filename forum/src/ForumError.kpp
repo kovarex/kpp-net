@@ -1,0 +1,8 @@
+// A request the forum refuses, with the HTTP status it answers and the reason, which the page shows.
+class ForumError : public std::RuntimeError
+{
+public:
+  ForumError(i32 status, const std::String& message) : RuntimeError(message), status(status) {}
+
+  i32 status = 400;
+};

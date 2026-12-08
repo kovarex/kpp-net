@@ -1,0 +1,9 @@
+// A visitor's report of a post, open until a moderator closes it.
+struct ForumReport
+{
+  i64 id = 0;
+  ForumPostLink post;
+  std::String reporter;
+  std::String reason;
+  std::String time;
+};

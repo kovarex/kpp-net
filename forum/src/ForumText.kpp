@@ -1,0 +1,240 @@
+// The forum's small rules for text: names, numbers in paths, titles and posts as people type them, times as the
+// database writes them, and the files it reads.
+
+bool forumDigit(char c) { return c >= '0' && c <= '9'; }
+bool forumLower(char c) { return c >= 'a' && c <= 'z'; }
+
+bool forumHex(std::StringView text)
+{
+  for (char c : text)
+    if (!forumDigit(c) && !(c >= 'a' && c <= 'f'))
+      return false;
+  return true;
+}
+
+// An account's name on kpp.net (registry.cgi's): lowercase letters, digits, - and _, starting with a letter, 2 to 39
+// characters. It goes into paths and SQL as it is.
+bool forumAccountName(std::StringView name)
+{
+  if (name.size() < 2 || name.size() > 39 || !forumLower(name[0]))
+    return false;
+  for (char c : name)
+    if (!forumLower(c) && !forumDigit(c) && c != '-' && c != '_')
+      return false;
+  return true;
+}
+
+// A number in a path or a form (/forum/t/12): 1 to 15 digits, not starting with 0; 0 for anything else.
+i64 forumId(std::StringView text)
+{
+  if (text.empty() || text.size() > 15 || text[0] == '0')
+    return 0;
+  i64 n = 0;
+  for (char c : text)
+  {
+    if (!forumDigit(c))
+      return 0;
+    n = n * 10 + i64(c - '0');
+  }
+  return n;
+}
+
+// A whole number the database wrote; 0 for NULL.
+i64 forumInteger(const std::Optional<std::String>& text)
+{
+  if (!text.has_value() || text.value().empty())
+    return 0;
+  std::StringView digits = text.value();
+  bool negative = digits[0] == '-';
+  if (negative)
+    digits = digits.substr(1);
+  i64 n = 0;
+  for (char c : digits)
+    n = forumDigit(c) ? n * 10 + i64(c - '0') : n;
+  return negative ? -n : n;
+}
+
+bool forumFlag(const std::Optional<std::String>& text) { return forumInteger(text) != 0; }
+
+std::String forumQuote(std::StringView text) { return mariadb::mariaDbQuote(text); }
+
+std::StringView forumTrim(std::StringView text)
+{
+  u64 start = 0;
+  u64 end = text.size();
+  while (start < end && (text[start] == ' ' || text[start] == '\t' || text[start] == '\r' || text[start] == '\n'))
+    ++start;
+  while (end > start && (text[end - 1] == ' ' || text[end - 1] == '\t' || text[end - 1] == '\r' || text[end - 1] == '\n'))
+    --end;
+  return text.substr(start, end - start);
+}
+
+// The text cut to at most bytes, at a character's start, so that no UTF-8 sequence is split.
+std::StringView forumCut(std::StringView text, u64 bytes)
+{
+  if (text.size() <= bytes)
+    return text;
+  u64 end = bytes;
+  while (end > 0 && (u8(text[end]) & 0xc0) == 0x80)
+    --end;
+  return text.substr(0, end);
+}
+
+// The text is UTF-8 throughout (a title or a post as a browser sends it).
+bool forumUtf8(std::StringView text)
+{
+  u64 i = 0;
+  while (i < text.size())
+  {
+    u8 c = u8(text[i]);
+    u64 length = c < 0x80 ? 1 : (c & 0xe0) == 0xc0 ? 2 : (c & 0xf0) == 0xe0 ? 3 : (c & 0xf8) == 0xf0 ? 4 : 0;
+    if (length == 0 || i + length > text.size() || (length == 2 && c < 0xc2) || (length == 4 && c > 0xf4))
+      return false;
+    for (u64 k = 1; k < length; ++k)
+      if ((u8(text[i + k]) & 0xc0) != 0x80)
+        return false;
+    i += length;
+  }
+  return true;
+}
+
+// A topic's title as typed: one line, trimmed, 1 to 200 bytes of UTF-8; control characters become spaces.
+std::String forumTitle(std::StringView typed)
+{
+  std::String title;
+  for (char c : forumTrim(typed))
+    title << (u8(c) < 0x20 || u8(c) == 0x7f ? ' ' : c);
+  if (title.empty())
+    throw ForumError(400, "A topic needs a title.");
+  if (title.size() > 200)
+    throw ForumError(400, std::toString("A title is at most 200 bytes, and this one is ", title.size(), "."));
+  if (!forumUtf8(title))
+    throw ForumError(400, "The title is not UTF-8.");
+  return title;
+}
+
+// A post as typed: its line ends as \n, trimmed at the end, 1 to 60,000 bytes of UTF-8.
+std::String forumBody(std::StringView typed)
+{
+  std::String body;
+  for (u64 i = 0; i < typed.size(); ++i)
+  {
+    char c = typed[i];
+    if (c == '\r')
+    {
+      body << '\n';
+      if (i + 1 < typed.size() && typed[i + 1] == '\n')
+        ++i;
+    }
+    else if (c != '\0')
+      body << c;
+  }
+  while (!body.empty() && (body.back() == '\n' || body.back() == ' ' || body.back() == '\t'))
+    body.pop_back();
+  if (forumTrim(body).empty())
+    throw ForumError(400, "The post is empty.");
+  if (body.size() > 60000)
+    throw ForumError(400, std::toString("A post is at most 60,000 bytes, and this one is ", body.size(), "."));
+  if (!forumUtf8(body))
+    throw ForumError(400, "The post is not UTF-8.");
+  return body;
+}
+
+// A time as the database writes it (2026-12-08 00:15:03, UTC) as pages show it: 2026-12-08 00:15 UTC.
+std::String forumShownTime(std::StringView time) { return std::toString(time.substr(0, 16), " UTC"); }
+
+// The same as RFC 3339 (Atom, <time datetime>): 2026-12-08T00:15:03Z.
+std::String forumIsoTime(std::StringView time)
+{
+  if (time.size() < 19)
+    return std::String(time);
+  return std::toString(time.substr(0, 10), "T", time.substr(11, 8), "Z");
+}
+
+// A post's text on one line, at most about bytes: the start of its Markdown, for search results and lists.
+std::String forumSnippet(std::StringView body, u64 bytes)
+{
+  std::String line;
+  bool space = false;
+  for (char c : body)
+  {
+    if (c == '\n' || c == '\t' || c == ' ')
+    {
+      space = !line.empty();
+      continue;
+    }
+    if (space)
+      line << ' ';
+    space = false;
+    line << c;
+    if (line.size() > bytes + 8)
+      break;
+  }
+  if (line.size() <= bytes)
+    return line;
+  return std::toString(forumCut(line, bytes), "...");
+}
+
+// A word that goes onto sendmail's command line: letters, digits and @ . _ + / - only, so the shell takes it as it is.
+bool forumPlainWord(std::StringView text)
+{
+  if (text.empty() || text.size() > 254)
+    return false;
+  for (char c : text)
+    if (!forumLower(c) && !(c >= 'A' && c <= 'Z') && !forumDigit(c) && std::StringView("@._+/-").find(c) == std::StringView::npos)
+      return false;
+  return true;
+}
+
+// An address a mail's To: header takes as it is: no space, quote, angle bracket, comma or line break, one @.
+bool forumMailAddress(std::StringView text)
+{
+  u64 at = text.find('@');
+  if (text.size() > 254 || at == std::StringView::npos || at == 0 || at + 1 >= text.size() || text.rfind('@') != at)
+    return false;
+  for (char c : text)
+    if (u8(c) <= 0x20 || u8(c) >= 0x7f || std::StringView("\"<>,;()[]\\").find(c) != std::StringView::npos)
+      return false;
+  return true;
+}
+
+// A form's field, empty without one.
+std::String forumField(const std::Vector<url::UrlQueryParameter>& form, std::StringView name)
+{
+  const std::String* value = url::findUrlQueryParameter(form, name);
+  return value ? *value : std::String();
+}
+
+i64 forumNow() { return i64(time(nullptr)); }
+
+// The time now, UTC, as strftime's format writes it.
+std::String forumUtcNow(const char* format)
+{
+  time_t now = time(nullptr);
+  char text[64];
+  strftime(text, 64, format, gmtime(&now));
+  return std::String(std::StringView(text));
+}
+
+bool forumIsFile(const std::String& path) { return std::filesystem::is_regular_file(std::filesystem::path(path)); }
+
+std::String forumReadFile(const std::String& path)
+{
+  FILE* file = fopen(path.c_str(), "rb");
+  if (!file)
+    throw ForumError(500, std::toString("cannot read ", path));
+  std::String text;
+  char buffer[65536];
+  while (true)
+  {
+    usize n = fread(buffer, 1, 65536, file);
+    if (n == 0)
+      break;
+    text << std::StringView(buffer, n);
+  }
+  bool failed = ferror(file) != 0;
+  fclose(file);
+  if (failed)
+    throw ForumError(500, std::toString("cannot read ", path));
+  return text;
+}

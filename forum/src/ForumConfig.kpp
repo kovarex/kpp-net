@@ -1,0 +1,53 @@
+// forum.cgi's settings (README.md, "Setting it up"): the JSON file KPP_FORUM_CONFIG names, else
+// /home/protected/forum-config.json. It holds the database's password, so only the site and the web server's group
+// read it (mode 640, group web).
+struct ForumConfig
+{
+  // The settings a file gives; what it leaves out keeps the value below.
+  static ForumConfig read(const json::JsonValue& j)
+  {
+    ForumConfig c;
+    if (const json::JsonValue* database = j.find("database"))
+    {
+      c.database.host = forumConfigText(*database, "host", c.database.host);
+      c.database.port = i32(forumConfigNumber(*database, "port", c.database.port));
+      c.database.user = forumConfigText(*database, "user", c.database.user);
+      c.database.password = forumConfigText(*database, "password", c.database.password);
+      c.database.database = forumConfigText(*database, "name", c.database.database);
+    }
+    c.accounts = forumConfigText(j, "accounts", c.accounts);
+    c.site = forumConfigText(j, "site", c.site);
+    c.base = forumConfigText(j, "base", c.base);
+    c.signIn = forumConfigText(j, "signIn", c.signIn);
+    c.sendmail = forumConfigText(j, "sendmail", c.sendmail);
+    c.mailFrom = forumConfigText(j, "mailFrom", c.mailFrom);
+    c.mailsPerHour = forumConfigNumber(j, "mailsPerHour", c.mailsPerHour);
+    c.secondsBetweenPosts = forumConfigNumber(j, "secondsBetweenPosts", c.secondsBetweenPosts);
+    if (!forumPlainWord(c.sendmail) || !forumPlainWord(c.mailFrom))
+      throw ForumError(500, "the configuration's sendmail and mailFrom are letters, digits and @ . _ + / - only");
+    return c;
+  }
+
+  mariadb::MariaDbOptions database;
+  std::String accounts = "/home/protected/registry"; // kpp.net's accounts, registry.cgi's: the sessions sign in
+  std::String site = "https://kpp.net";              // the origin forms come from; links in mails and the feed
+  std::String base = "/forum";                       // the forum's path on the site
+  std::String signIn = "/registry.cgi/account";      // kpp.net's account pages, where one signs in and out
+  std::String sendmail = "/usr/bin/sendmail";        // NFS's: the one way a site's mail goes out
+  std::String mailFrom = "forum@kpp.net";
+  i64 mailsPerHour = 30;                             // replies' mails; NFS sends about 60 an hour in all
+  i64 secondsBetweenPosts = 15;                      // an account's posts at most this often
+  bool keepMail = false;                             // mails go into Forum's outbox instead of to sendmail (the tests)
+};
+
+private std::String forumConfigText(const json::JsonValue& j, std::StringView key, const std::String& otherwise)
+{
+  const json::JsonValue* value = j.find(key);
+  return value ? value->asString() : otherwise;
+}
+
+private i64 forumConfigNumber(const json::JsonValue& j, std::StringView key, i64 otherwise)
+{
+  const json::JsonValue* value = j.find(key);
+  return value ? value->asInteger() : otherwise;
+}

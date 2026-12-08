@@ -1,0 +1,14 @@
+// A post being written: what the form holds, as typed, and what the page around it says.
+struct ForumDraft
+{
+  std::String heading;    // the page's
+  std::String action;     // where the form posts
+  std::String submit;     // the button that posts it
+  bool hasTitle = false;  // a new topic, or an edit of a topic's first post
+  std::String title;
+  std::String body;
+  bool paced = true;      // a new post: the pace between posts and the approval of a new account's posts apply
+  html::SafeHtml crumbs;
+  html::SafeHtml preview;
+  std::String error;
+};

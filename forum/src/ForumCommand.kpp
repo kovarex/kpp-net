@@ -1,0 +1,233 @@
+// forum.cgi's main: under a web server (CGI: REQUEST_METHOD set) it answers the request; run by kpp.net's admin over
+// SSH, it checks the setup and changes the boards and the moderators (README.md, "The admin's commands"). Both read the
+// configuration KPP_FORUM_CONFIG names, else /home/protected/forum-config.json.
+
+i32 main(i32 argc, char** argv)
+{
+  std::String path = "/home/protected/forum-config.json";
+  if (const char* named = std::getenv("KPP_FORUM_CONFIG"))
+    path = named;
+  ForumConfig config;
+  std::String wrong;
+  try
+  {
+    config = forumReadConfig(path);
+  }
+  catch (const std::Exception& e)
+  {
+    wrong = e.what();
+  }
+  if (std::getenv("REQUEST_METHOD") != nullptr)
+  {
+    // A body larger than a post could be is refused, unkept.
+    const char* length = std::getenv("CONTENT_LENGTH");
+    bool tooLong = length && forumTooLong(length, 1000000);
+    if (wrong.empty() && !tooLong)
+      return http::httpCgi([&config](const http::HttpRequest &request, http::HttpResponse &response)
+                           { forumServe(config, request, response); });
+    http::HttpResponse refused;
+    refused.setHeader("Content-Type", "text/plain; charset=utf-8");
+    refused.status = 413;
+    refused.body = "A form to the forum is at most 1,000,000 bytes.\n";
+    if (!wrong.empty())
+    {
+      forumLog(std::toString("forum: ", wrong));
+      refused.status = 500;
+      refused.body = "The forum is not set up: its configuration cannot be read.\n";
+    }
+    // The body is read to its end all the same: Apache loses an answer given while it still sends the body.
+    forumDiscardInput();
+    http::httpWriteCgiResponse(refused);
+    return 0;
+  }
+  if (!wrong.empty())
+  {
+    fprintf(stderr, "error: %s\n", wrong.c_str());
+    return 1;
+  }
+  std::Vector<std::String> args;
+  for (i32 i = 1; i < argc; ++i)
+    args.push_back(argv[i]);
+  try
+  {
+    return forumCommand(config, args);
+  }
+  catch (const std::Exception& e)
+  {
+    fprintf(stderr, "error: %s\n", e.what());
+    return 1;
+  }
+}
+
+// The configuration file's settings (ForumConfig).
+ForumConfig forumReadConfig(const std::String& path)
+{
+  if (!forumIsFile(path))
+    throw ForumError(500, std::toString("no configuration file ", path, " (README.md, \"Setting it up\")"));
+  json::JsonValue j;
+  if (!json::tryParseJson(forumReadFile(path), j) || !j.isObject())
+    throw ForumError(500, std::toString(path, " is not a JSON object"));
+  return ForumConfig::read(j);
+}
+
+// One request, as CGI gives it: the database connected, then the page or the form's action. A failure of the database
+// is an error page for the visitor and its message in the web server's error log.
+void forumServe(const ForumConfig& config, const http::HttpRequest& request, http::HttpResponse& response)
+{
+  try
+  {
+    mariadb::MariaDbConnection db = mariadb::MariaDbConnection::connect(config.database);
+    Forum forum(config, db);
+    forum.handle(request, response);
+  }
+  catch (const std::Exception& e)
+  {
+    forumLog(std::toString("forum: ", e.what()));
+    response = http::HttpResponse();
+    response.status = 503;
+    response.setHeader("Content-Type", "text/plain; charset=utf-8");
+    response.setHeader("Cache-Control", "no-store");
+    response.setHeader("Retry-After", "60");
+    response.body = "The forum failed to answer: try again in a minute.\n";
+  }
+}
+
+// Reads stdin to its end, keeping nothing.
+void forumDiscardInput()
+{
+  char buffer[65536];
+  usize got = 0;
+  do
+    got = fread(buffer, 1, sizeof(buffer), stdin);
+  while (got > 0);
+}
+
+// A Content-Length over most bytes: more than 15 digits, or a number above it.
+bool forumTooLong(std::StringView length, u64 most)
+{
+  if (length.size() > 15)
+    return true;
+  u64 n = 0;
+  for (char c : length)
+    n = forumDigit(c) ? n * 10 + u64(c - '0') : n;
+  return n > most;
+}
+
+// The admin's commands.
+i32 forumCommand(const ForumConfig& config, const std::Vector<std::String>& args)
+{
+  if (args.empty())
+    return forumUsage();
+  std::StringView command = args[0];
+  if (command == "check")
+    return forumCheck(config);
+  mariadb::MariaDbConnection db = mariadb::MariaDbConnection::connect(config.database);
+  ForumData data(db);
+  if (command == "boards" && args.size() == 1)
+  {
+    for (const ForumBoard& b : data.boards())
+      std::println("board ", b.id, " in category ", b.category, " (", b.categoryName, "): ", b.name, b.locked ? " (locked)" : "",
+                   ", ", b.topics, " topics, ", b.posts, " posts");
+    return 0;
+  }
+  if (command == "moderator" && (args.size() == 2 || (args.size() == 3 && args[2] == "--remove")))
+  {
+    if (!forumAccountName(args[1]))
+      throw ForumError(400, std::toString("no account is named ", args[1], ": lowercase letters, digits, - and _"));
+    bool on = args.size() == 2;
+    data.setMemberFlag(args[1], "moderator", on);
+    if (on)
+      data.setMemberFlag(args[1], "banned", false);
+    data.log("admin", on ? "made a moderator" : "took the moderator role from", args[1]);
+    std::println(args[1], on ? " is a moderator" : " is no moderator");
+    return 0;
+  }
+  if (command == "category" && (args.size() == 2 || args.size() == 4) && (args.size() == 2 || args[2] == "--position"))
+  {
+    i64 id = data.addCategory(forumTitle(args[1]), args.size() == 4 ? forumInteger(std::Optional<std::String>(args[3])) : 0);
+    std::println("category ", id, ": ", args[1]);
+    return 0;
+  }
+  if (command == "board" && args.size() >= 4)
+  {
+    i64 category = forumId(args[1]);
+    i64 position = 0;
+    bool locked = false;
+    for (u64 i = 4; i < args.size(); ++i)
+    {
+      if (args[i] == "--locked")
+        locked = true;
+      else if (args[i] == "--position" && i + 1 < args.size())
+        position = forumInteger(std::Optional<std::String>(args[++i]));
+      else
+        return forumUsage();
+    }
+    if (forumInteger(db.scalar("SELECT COUNT(*) FROM forum_category WHERE id = ", category)) == 0)
+      throw ForumError(400, std::toString("no category ", args[1], " (forum.cgi boards lists them)"));
+    i64 id = data.addBoard(category, forumTitle(args[2]), forumTitle(args[3]), position, locked);
+    std::println("board ", id, ": ", args[2]);
+    return 0;
+  }
+  return forumUsage();
+}
+
+// What the forum needs, each checked: the configuration, the database and its tables, the accounts' sessions, sendmail.
+i32 forumCheck(const ForumConfig& config)
+{
+  i32 failed = 0;
+  std::Optional<mariadb::MariaDbConnection> db;
+  try
+  {
+    db.emplace(mariadb::MariaDbConnection::connect(config.database));
+    std::println("ok   the database ", config.database.database, " at ", config.database.host, ":", config.database.port, " (",
+                 db->serverVersion, ")");
+  }
+  catch (const std::Exception& e)
+  {
+    std::println("FAIL the database: ", e.what());
+    ++failed;
+  }
+  if (db)
+  {
+    try
+    {
+      i64 boards = forumInteger(db->scalar("SELECT COUNT(*) FROM forum_board"));
+      std::println("ok   the forum's tables, with ", boards, " boards");
+    }
+    catch (const std::Exception& e)
+    {
+      std::println("FAIL the forum's tables (migrations/ makes them): ", e.what());
+      ++failed;
+    }
+  }
+  if (std::filesystem::is_directory(std::filesystem::path(std::toString(config.accounts, "/sessions"))))
+    std::println("ok   kpp.net's sessions in ", config.accounts, "/sessions");
+  else
+  {
+    std::println("FAIL no ", config.accounts, "/sessions: kpp.net's accounts (registry.cgi init makes them)");
+    ++failed;
+  }
+  if (forumIsFile(config.sendmail))
+    std::println("ok   ", config.sendmail, " sends the mails, from ", config.mailFrom);
+  else
+  {
+    std::println("FAIL no ", config.sendmail);
+    ++failed;
+  }
+  std::println(failed == 0 ? "check: ALL PASSED" : "check: something failed (above)");
+  return failed == 0 ? 0 : 1;
+}
+
+i32 forumUsage()
+{
+  fprintf(stderr, "%s",
+          "usage: forum.cgi check                         the configuration, the database, the accounts and sendmail\n"
+          "       forum.cgi boards                        the categories' boards, with their ids\n"
+          "       forum.cgi moderator NAME [--remove]     make the account a moderator, or no longer\n"
+          "       forum.cgi category NAME [--position N]  a new category of boards\n"
+          "       forum.cgi board CATEGORY NAME DESCRIPTION [--position N] [--locked]\n"
+          "                                               a new board; a locked one's topics are the moderators'\n"
+          "under a web server (REQUEST_METHOD set) it answers the request (CGI); the configuration is the file\n"
+          "KPP_FORUM_CONFIG names, else /home/protected/forum-config.json (README.md)\n");
+  return 2;
+}

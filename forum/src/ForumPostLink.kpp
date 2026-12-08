@@ -1,0 +1,11 @@
+// A post as a list shows it: a board's last post, a search's result, a user's recent post, a feed's entry.
+struct ForumPostLink
+{
+  i64 post = 0;
+  i64 topic = 0;
+  std::String title;     // the topic's
+  std::String author;
+  std::String time;      // as the database writes it, UTC
+  std::String body;      // the Markdown; empty where the list shows none
+  bool approved = true;
+};

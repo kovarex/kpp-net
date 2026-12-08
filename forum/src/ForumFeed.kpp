@@ -1,0 +1,31 @@
+// The forum's latest posts as an Atom feed (RFC 4287), at the forum's /feed.atom: each post's text as the topic page
+// shows it, its link to the post.
+std::String forumFeed(const ForumConfig& config, const std::Vector<ForumPostLink>& posts)
+{
+  std::String forum = std::toString(config.site, config.base, "/");
+  std::String out = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<feed xmlns=\"http://www.w3.org/2005/Atom\">\n";
+  out << "<title>kpp.net forum</title>\n<link href=\"" << html::htmlEscape(forum) << "\"/>\n<link rel=\"self\" href=\""
+      << html::htmlEscape(std::toString(forum, "feed.atom")) << "\"/>\n<id>" << html::htmlEscape(forum) << "</id>\n<updated>"
+      << (posts.empty() ? forumUtcNow("%Y-%m-%dT%H:%M:%SZ") : forumIsoTime(posts[0].time)) << "</updated>\n";
+  for (const ForumPostLink& post : posts)
+  {
+    std::String link = std::toString(forum, "p/", post.post);
+    out << "<entry>\n<title>" << html::htmlEscape(post.title) << "</title>\n<link href=\"" << html::htmlEscape(link)
+        << "\"/>\n<id>" << html::htmlEscape(link) << "</id>\n<updated>" << forumIsoTime(post.time) << "</updated>\n<author><name>"
+        << html::htmlEscape(post.author) << "</name></author>\n<content type=\"html\">"
+        << html::htmlEscape(forumPostHtml(post.body).str()) << "</content>\n</entry>\n";
+  }
+  out << "</feed>\n";
+  return out;
+}
+
+// A post's Markdown as HTML: tables, raw HTML written as text, links only to relative, http, https and mailto
+// destinations, each marked as a visitor's (kpp's markdown library, safe).
+html::SafeHtml forumPostHtml(std::StringView body)
+{
+  markdown::MarkdownOptions options;
+  options.tables = true;
+  options.safe = true;
+  options.linkRel = "nofollow ugc";
+  return html::SafeHtml::trusted(markdown::markdownToHtml(body, options));
+}

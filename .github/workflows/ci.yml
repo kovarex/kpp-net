@@ -1,15 +1,18 @@
-# kppsite and registry.cgi built and tested with kpp's latest release, the one a run by hand names,
-# or the latest of the night (kpp's own CI tested kppsite until it moved here, 2026-12-07; the nightly
-# run is what notices a kpp release that breaks them): on Linux and on Windows their tests and a run
-# of kppsite over kpp's repository with fixture/registry as the store, which must write the fixture's
-# library pages; their tests built for FreeBSD 14.3 (NFS's system) on Windows, whose kpp package
-# carries FreeBSD's sysroot, and run in a FreeBSD VM, and registry.cgi built for it; on Linux,
-# registry/e2e/run.sh, registry.cgi under Apache with the zlib and minizip ports published to it; and
-# registry/tree_hash.py compared with kpp's. registry.cgi for FreeBSD is packed with kppsite's pages of kpp's
-# repository as kpp.net's package (kpp-net-site.tar.gz), which the FreeBSD VM installs with kpp's
-# tools/deploy/kpp-deploy.sh; every push to master that passes publishes it as the GitHub release kpp-net-<run>,
-# which kpp-deploy.sh installs on kpp.net, run there by hand (deploy/kpp-deploy.conf, RUNBOOK.md step 7).
-# Nothing here connects to kpp.net.
+# kppsite, registry.cgi and forum.cgi built and tested with kpp's latest release, the one a run by hand
+# names, or the latest of the night (kpp's own CI tested kppsite until it moved here, 2026-12-07; the
+# nightly run is what notices a kpp release that breaks them): on Linux and on Windows their tests (the
+# forum's pages against MariaDB on Linux only) and a run of kppsite over kpp's repository with
+# fixture/registry as the store, which must write the fixture's library pages; their tests built for
+# FreeBSD 14.3 (NFS's system) on Windows, whose kpp package carries FreeBSD's sysroot, and run in a
+# FreeBSD VM, and registry.cgi and forum.cgi built for it; on Linux, registry/e2e/run.sh, registry.cgi
+# under Apache with the zlib and minizip ports published to it, and forum/e2e/run.sh, forum.cgi beside it
+# with accounts that sign in on registry.cgi's pages; and registry/tree_hash.py compared with kpp's.
+# registry.cgi for FreeBSD is packed with kppsite's pages of kpp's repository as kpp.net's package
+# (kpp-net-site.tar.gz), and forum.cgi with its files and its database's migrations as the forum's
+# (kpp-net-forum.tar.gz), which the FreeBSD VM installs with kpp's tools/deploy/kpp-deploy.sh, the forum's
+# against MariaDB; every push to master that passes publishes both as the GitHub release kpp-net-<run>,
+# which kpp-deploy.sh installs on kpp.net, run there by hand (deploy/kpp-deploy.conf, RUNBOOK.md step 7;
+# deploy/kpp-deploy-forum.conf, step 9). Nothing here connects to kpp.net.
 name: ci
 
 on:
@@ -73,7 +76,7 @@ jobs:
       # kpp's code style (its docs/code-style.md), the rules kpp's own tests check: its tools/style/kppstyle.py
       # --fix corrects them.
       - name: code style
-        run: python3 -I kpp/tools/style/kppstyle.py --fixable --tracked site registry
+        run: python3 -I kpp/tools/style/kppstyle.py --fixable --tracked site registry forum
 
       # Clang 19 and its lld, which kpp's Linux release builds with (its README.txt). apt with time
       # limits, tried 3 times, as kpp's CI does (an Ubuntu mirror once held it for 40 minutes).
@@ -154,6 +157,40 @@ jobs:
           command -v apache2 >/dev/null || timeout 600 sudo apt-get install -y -q apache2
           sudo -E sh registry/e2e/run.sh "$(command -v kpp)" ports/kpp-zlib ports/kpp-minizip
 
+      # MariaDB for the forum's tests and its end to end check: a container on 127.0.0.1:3306 whose root password is
+      # made here (masked in the log). The tests connect as root, which makes and drops their databases (forum_test_*).
+      - name: MariaDB
+        run: |
+          password=$(openssl rand -hex 16)
+          echo "::add-mask::$password"
+          docker run -d --name mariadb -p 127.0.0.1:3306:3306 -e MARIADB_ROOT_PASSWORD="$password" mariadb:10.11
+          for attempt in $(seq 60); do
+            if mysql -h 127.0.0.1 -P 3306 -u root -p"$password" -e 'SELECT VERSION()' 2>/dev/null; then break; fi
+            [ "$attempt" -lt 60 ] || { docker logs mariadb; echo "MariaDB did not start"; exit 1; }
+            sleep 2
+          done
+          {
+            echo "MARIADB_TEST_PORT=3306"
+            echo "MARIADB_TEST_USER=root"
+            echo "MARIADB_TEST_PASSWORD=$password"
+            echo "MARIADB_TEST_DATABASE=forum_test"
+          } >> "$GITHUB_ENV"
+
+      # The forum's tests, its pages included: they must not say they skipped them.
+      - name: forum's tests
+        working-directory: forum
+        run: |
+          set -o pipefail
+          kpp --no-server --test 2>&1 | tee "$RUNNER_TEMP/forum-tests.log"
+          if grep -q '^skipped:' "$RUNNER_TEMP/forum-tests.log"; then echo "the forum's pages were not tested"; exit 1; fi
+
+      # forum.cgi end to end (forum/e2e/run.sh, as root): under Apache beside registry.cgi, three accounts sign in on
+      # registry.cgi's pages and use the forum, which keeps its data in the MariaDB above.
+      - name: forum.cgi end to end
+        run: |
+          command -v apache2 >/dev/null || timeout 600 sudo apt-get install -y -q apache2
+          sudo -E sh forum/e2e/run.sh "$(command -v kpp)"
+
   windows:
     needs: kpp
     runs-on: windows-2022
@@ -206,14 +243,22 @@ jobs:
           kpp --no-server --test
           if ($LASTEXITCODE -ne 0) { throw "kpp --test failed ($LASTEXITCODE)" }
 
-      # Both projects' tests built for FreeBSD 14.3 with the package's sysroot (kpp --target freebsd
+      # The forum's tests without a database: its pages are tested on Linux.
+      - name: forum's tests
+        working-directory: forum
+        shell: pwsh
+        run: |
+          kpp --no-server --test
+          if ($LASTEXITCODE -ne 0) { throw "kpp --test failed ($LASTEXITCODE)" }
+
+      # The projects' tests built for FreeBSD 14.3 with the package's sysroot (kpp --target freebsd
       # --no-run --test names the program it built), for the freebsd job.
       - name: the tests built for FreeBSD
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
           New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\freebsd" | Out-Null
-          foreach ($project in 'site', 'registry') {
+          foreach ($project in 'site', 'registry', 'forum') {
             Push-Location $project
             $log = & kpp --no-server --target freebsd --no-run --test 2>&1 | ForEach-Object { "$_" }
             $code = $LASTEXITCODE
@@ -251,15 +296,42 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
+      # forum.cgi for kpp.net, a static FreeBSD 14.3 program: the package job packs it.
+      - name: forum.cgi built for FreeBSD
+        working-directory: forum
+        shell: pwsh
+        run: |
+          kpp --no-server --target freebsd --release
+          if ($LASTEXITCODE -ne 0) { throw "kpp --target freebsd --release failed ($LASTEXITCODE)" }
+          if (-not (Test-Path build\release\forum)) { Get-ChildItem build\release; throw 'no build\release\forum' }
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\forum-cgi" | Out-Null
+          Copy-Item build\release\forum "$env:RUNNER_TEMP\forum-cgi\forum.cgi"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: forum-cgi-freebsd
+          path: ${{ runner.temp }}/forum-cgi/forum.cgi
+          retention-days: 30
+          if-no-files-found: error
+
   # kpp.net's package, laid out as kpp's tools/deploy/kpp-deploy.sh installs it (deploy/kpp-deploy.conf):
   # public/registry.cgi, the FreeBSD program the windows job built, beside the site's pages the linux job wrote
-  # (index.html, style.css, docs/, libraries/); MANIFEST; BUILD.txt. The freebsd job installs it before the
-  # release job makes a release of it.
+  # (index.html, style.css, docs/, libraries/); MANIFEST; BUILD.txt. The forum's package, for its own
+  # kpp-deploy.sh app (deploy/kpp-deploy-forum.conf): public/forum.cgi, public/forum/ (the stylesheet and the
+  # .htaccess), migrations/ (MANIFEST names them in order); BUILD.txt. The freebsd job installs both before the
+  # release job makes a release of them.
   package:
     needs: [kpp, linux, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: forum-cgi-freebsd
+          path: forum-cgi
+
       - uses: actions/download-artifact@v4
         with:
           name: registry-cgi-freebsd
@@ -310,12 +382,50 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
+      - name: kpp-net-forum.tar.gz
+        env:
+          KPP_TAG: ${{ needs.kpp.outputs.tag }}
+        run: |
+          set -e
+          version="kpp-net-$GITHUB_RUN_NUMBER"
+          p=kpp-net-forum
+          mkdir -p $p/public/forum $p/migrations
+          cp forum-cgi/forum.cgi $p/public/forum.cgi && chmod 755 $p/public/forum.cgi
+          cp forum/public/forum/forum.css forum/public/forum/.htaccess $p/public/forum/
+          cp forum/migrations/*.sql $p/migrations/
+          {
+            echo "app kpp-net-forum"
+            echo "version $version"
+            echo "program public/forum.cgi"
+            for migration in $p/migrations/*.sql; do echo "migration $(basename "$migration")"; done
+          } > $p/MANIFEST
+          {
+            echo "kpp-net-forum $version, commit $GITHUB_SHA"
+            echo "built with kpp $KPP_TAG"
+            echo "built by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            (cd $p && find . -type f ! -name BUILD.txt | sort | xargs sha256sum)
+          } > $p/BUILD.txt
+          cat $p/MANIFEST $p/BUILD.txt
+          tar -czf kpp-net-forum.tar.gz $p
+          sha256sum kpp-net-forum.tar.gz | cut -d' ' -f1 > kpp-net-forum.tar.gz.sha256
+          cat kpp-net-forum.tar.gz.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kpp-net-forum
+          path: |
+            kpp-net-forum.tar.gz
+            kpp-net-forum.tar.gz.sha256
+          retention-days: 30
+          if-no-files-found: error
+
   # The tests in a FreeBSD 14.3 VM, each from its project's directory in the checkout (they read
   # fixture/), at most 120 s and 4 GB of address space, as kpp's libraries_freebsd_run: the job fails
   # unless each ends with "N tests, 0 failed" and exit code 0. Then kpp.net's package installed in a
-  # made-up server by kpp's tools/deploy/test-deploy.sh, with deploy/kpp-deploy.conf: the job fails
-  # unless it ends with "test-deploy: ALL PASSED". The deploy tools are kpp master's, which RUNBOOK.md's
-  # step 7 fetches onto kpp.net.
+  # made-up server by kpp's tools/deploy/test-deploy.sh, with deploy/kpp-deploy.conf, and the forum's with
+  # deploy/kpp-deploy-forum.conf against MariaDB from FreeBSD's packages (its migrations and its smoke
+  # test, /forum/ answered from the database): the job fails unless each ends with "test-deploy: ALL
+  # PASSED". The deploy tools are kpp master's, which RUNBOOK.md's step 7 fetches onto kpp.net.
   freebsd:
     needs: [windows, package]
     runs-on: ubuntu-latest
@@ -331,6 +441,11 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: kpp-net-site
+          path: package
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: kpp-net-forum
           path: package
 
       - name: kpp's deploy tools
@@ -349,7 +464,7 @@ jobs:
           copyback: true
           run: |
             freebsd-version
-            for project in site registry; do
+            for project in site registry forum; do
               cp freebsd/$project-tests.elf /tmp/$project-tests && chmod +x /tmp/$project-tests
               (cd $project && ulimit -v 4194304 && exec timeout 120 /tmp/$project-tests) > freebsd/$project.log 2>&1
               echo "exit $?" >> freebsd/$project.log
@@ -357,13 +472,34 @@ jobs:
             done
             TEST_DEPLOY_APP=deploy/kpp-deploy.conf sh deploy-tools/test-deploy.sh package/kpp-net-site.tar.gz > freebsd/deploy.log 2>&1 || true
             cat freebsd/deploy.log
+            # The forum's database: MariaDB from FreeBSD's packages, a scratch database and a user of it with a password
+            # made here, and the forum's configuration naming them.
+            password=$(openssl rand -hex 16)
+            {
+              env ASSUME_ALWAYS_YES=yes pkg install -q mariadb1011-server
+              service mysql-server onestart
+              for attempt in $(seq 60); do
+                mysql -u root -e 'SELECT VERSION()' && break
+                sleep 1
+              done
+              mysql -u root -e "CREATE DATABASE forum_deploy CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+                CREATE USER 'forum'@'localhost' IDENTIFIED BY '$password'; CREATE USER 'forum'@'127.0.0.1' IDENTIFIED BY '$password';
+                GRANT ALL ON forum_deploy.* TO 'forum'@'localhost', 'forum'@'127.0.0.1'"
+            } > freebsd/forum-deploy.log 2>&1
+            mkdir -p /tmp/forum-accounts/sessions
+            printf '{"database": {"host": "127.0.0.1", "port": 3306, "user": "forum", "password": "%s", "name": "forum_deploy"}, "accounts": "/tmp/forum-accounts"}\n' "$password" > /tmp/forum-config.json
+            TEST_DEPLOY_APP=deploy/kpp-deploy-forum.conf TEST_DEPLOY_CONFIG=/tmp/forum-config.json sh deploy-tools/test-deploy.sh \
+              package/kpp-net-forum.tar.gz "mysql -h 127.0.0.1 -u forum -p$password forum_deploy" >> freebsd/forum-deploy.log 2>&1 || true
+            sed "s/$password/PASSWORD/g" freebsd/forum-deploy.log > freebsd/forum-deploy.txt
+            mv freebsd/forum-deploy.txt freebsd/forum-deploy.log
+            cat freebsd/forum-deploy.log
 
       - name: Summary
         if: always()
         run: |
           passed=yes
-          { echo '### kppsite and registry.cgi on FreeBSD 14.3'; echo; } >> "$GITHUB_STEP_SUMMARY"
-          for project in site registry; do
+          { echo '### kppsite, registry.cgi and forum.cgi on FreeBSD 14.3'; echo; } >> "$GITHUB_STEP_SUMMARY"
+          for project in site registry forum; do
             log=freebsd/$project.log
             last=$(grep -E '^[0-9]+ tests?, [0-9]+ failed$' "$log" 2>/dev/null | tail -n 1)
             code=$(grep -E '^exit [0-9]+$' "$log" 2>/dev/null | tail -n 1)
@@ -376,6 +512,12 @@ jobs:
           { echo "    kpp.net's package: ${deployed:-test-deploy: no result}"; grep -E '^FAIL' freebsd/deploy.log 2>/dev/null | sed 's/^/    /' || true; } >> "$GITHUB_STEP_SUMMARY"
           if [ "$deployed" != "test-deploy: ALL PASSED" ]; then
             echo "kpp.net's package did not install:"; cat freebsd/deploy.log 2>/dev/null || true
+            passed=no
+          fi
+          forum=$(tail -n 1 freebsd/forum-deploy.log 2>/dev/null || true)
+          { echo "    the forum's package: ${forum:-test-deploy: no result}"; grep -E '^FAIL' freebsd/forum-deploy.log 2>/dev/null | sed 's/^/    /' || true; } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$forum" != "test-deploy: ALL PASSED" ]; then
+            echo "the forum's package did not install:"; cat freebsd/forum-deploy.log 2>/dev/null || true
             passed=no
           fi
           [ "$passed" = yes ]
@@ -399,15 +541,20 @@ jobs:
         with:
           name: kpp-net-site
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: kpp-net-forum
+
       - name: GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -e
           tag="kpp-net-$GITHUB_RUN_NUMBER"
-          gh release create "$tag" kpp-net-site.tar.gz kpp-net-site.tar.gz.sha256 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
+          gh release create "$tag" kpp-net-site.tar.gz kpp-net-site.tar.gz.sha256 kpp-net-forum.tar.gz kpp-net-forum.tar.gz.sha256 \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
             --title "$tag (${GITHUB_SHA:0:10})" \
-            --notes "kpp.net's package: registry.cgi for FreeBSD 14.3, commit $GITHUB_SHA, built by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID. On kpp.net: sh /home/protected/kpp-deploy.sh (the latest) or sh /home/protected/kpp-deploy.sh $tag (RUNBOOK.md, step 7)."
+            --notes "kpp.net's packages, for FreeBSD 14.3: registry.cgi with the site's pages (kpp-net-site.tar.gz) and the forum (kpp-net-forum.tar.gz), commit $GITHUB_SHA, built by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID. On kpp.net: sh /home/protected/kpp-deploy.sh (the latest) or sh /home/protected/kpp-deploy.sh $tag (RUNBOOK.md, step 7); the forum: DEPLOY_CONF=/home/protected/kpp-deploy-forum.conf sh /home/protected/kpp-deploy.sh --migrate (step 9)."
           newest=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName -q '.[].tagName' | sed -n 's/^kpp-net-\([0-9][0-9]*\)$/\1/p' | sort -n | tail -n 1)
           if [ "$newest" = "$GITHUB_RUN_NUMBER" ]; then
             gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --latest

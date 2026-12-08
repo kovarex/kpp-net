@@ -1,0 +1,60 @@
+// A mail the forum sends: a reply in a topic someone follows. Plain UTF-8 text, to one address registry.cgi's accounts
+// keep (forumAccountEmail), a subject as RFC 2047 writes text that is not ASCII.
+struct ForumMail
+{
+  // The message as sendmail -t reads it: the headers, an empty line, the text; from is the sender's address.
+  std::String message(std::StringView from, std::StringView date) const
+  {
+    return std::toString("From: kpp.net forum <", from, ">\nTo: ", this.to, "\nSubject: ", forumMailHeaderText(this.subject),
+                         "\nDate: ", date, "\nMIME-Version: 1.0\nContent-Type: text/plain; charset=utf-8\n",
+                         "Content-Transfer-Encoding: 8bit\nAuto-Submitted: auto-generated\n\n", this.text);
+  }
+
+  std::String to;
+  std::String subject;
+  std::String text;
+};
+
+// A header's text: as it is when it is printable ASCII and holds no "=?", else RFC 2047's encoded words
+// (=?UTF-8?B?...?=), each of at most 45 bytes of the text, cut between characters, on lines of their own.
+std::String forumMailHeaderText(std::StringView text)
+{
+  bool plain = text.find("=?") == std::StringView::npos;
+  for (char c : text)
+    plain = plain && u8(c) >= 0x20 && u8(c) < 0x7f;
+  if (plain)
+    return std::String(text);
+  std::String out;
+  std::StringView rest = text;
+  while (!rest.empty())
+  {
+    std::StringView piece = forumCut(rest, 45);
+    if (piece.empty())
+      piece = rest.substr(0, 1);
+    if (!out.empty())
+      out << "\n ";
+    out << "=?UTF-8?B?" << base64::base64Encode(piece) << "?=";
+    rest = rest.substr(piece.size());
+  }
+  return out;
+}
+
+// The mail handed to `sendmail -t -i -f from`: on NearlyFreeSpeech.NET, /usr/bin/sendmail is the one way a site's mail
+// goes out. Both words are forumPlainWord's (ForumConfig::read).
+void forumSendmail(std::StringView sendmail, std::StringView from, const ForumMail& mail)
+{
+  if constexpr (config::platform == Platform::Windows)
+    throw ForumError(500, "forum.cgi sends mail with sendmail, which Windows has not");
+  else
+  {
+    std::String command = std::toString(sendmail, " -t -i -f ", from);
+    FILE* pipe = popen(command.c_str(), "w");
+    if (!pipe)
+      throw ForumError(500, std::toString("cannot run ", sendmail, " to send a mail"));
+    std::String message = mail.message(from, forumUtcNow("%a, %d %b %Y %H:%M:%S +0000"));
+    bool written = fwrite(message.data(), 1, message.size(), pipe) == usize(message.size());
+    int status = pclose(pipe);
+    if (!written || status != 0)
+      throw ForumError(500, std::toString(sendmail, " did not take the mail to ", mail.to, " (status ", status, ")"));
+  }
+}
