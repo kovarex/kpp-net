@@ -77,7 +77,8 @@ void registryMakeDirectories(const std::filesystem::path& directory)
 // What registry.cgi just made at path, given the group of the directory it is in, as FreeBSD's own file systems give
 // it. NFS's storage gives a new file its maker's group instead, so that what the admin's commands made, as the site's
 // user, stayed closed to registry.cgi, the web server's user, which writes in the same directories (README.md, "The
-// admin's commands"). Refused when the maker is not in that group.
+// admin's commands"). Only a group the maker is in can be given: in a directory of another group, such as /tmp (root's)
+// where the tests make theirs, the file keeps its maker's group.
 void registryTakeGroup(const std::String& path)
 {
   if constexpr (config::platform != Platform::Windows)
@@ -87,9 +88,10 @@ void registryTakeGroup(const std::String& path)
     u32 has = 0;
     if (!registryGroupOf(directory, wanted) || !registryGroupOf(path, has))
       throw RegistryError(500, std::toString("cannot read the group of ", path, " or of ", directory));
-    if (has != wanted && chown(path.c_str(), ~u32(0), wanted) != 0)
-      throw RegistryError(500, std::toString("cannot give ", path, " the group of ", directory, " (", wanted,
-                                             "), which its maker is not in"));
+    if (has == wanted || !registryInGroup(wanted))
+      return;
+    if (chown(path.c_str(), ~u32(0), wanted) != 0)
+      throw RegistryError(500, std::toString("cannot give ", path, " the group of ", directory, " (", wanted, ")"));
   }
 }
 

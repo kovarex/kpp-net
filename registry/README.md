@@ -85,7 +85,8 @@ writes `https://kpp.net/registry/archives/` and `https://kpp.net/registry.cgi/pu
 the admin's commands as the site's, so both directories belong to the web server's group and are group-writable, and
 registry.cgi writes with umask 002, so that what it writes stays the admin's to change ([RUNBOOK.md](../RUNBOOK.md),
 step 7). NFS's storage gives a new file its maker's group, where FreeBSD's own file systems give it its directory's, so
-registry.cgi gives each directory and file it makes the group of the directory it is in (chown, src/RegistryFiles.kpp);
+registry.cgi gives each directory and file it makes the group of the directory it is in, where it is in that group, as
+both users are in the web server's (chown, src/RegistryFiles.kpp);
 e2e/run.sh sets its directories up without Linux's setgid bit, as NFS's are.
 
 ## Building and testing

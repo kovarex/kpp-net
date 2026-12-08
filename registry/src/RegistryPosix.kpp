@@ -13,6 +13,10 @@ extern "C" int pclose(FILE* stream);
 // chown, which gives what registry.cgi makes the group of its directory (registryTakeGroup); a uid of ~0 keeps the owner.
 extern "C" int chown(const char* path, u32 owner, u32 group);
 
+// The process's group and its other groups, the ones chown can give (registryInGroup).
+extern "C" u32 getegid();
+extern "C" int getgroups(int size, u32* list);
+
 // Where struct stat keeps st_gid, 32 bits: at byte 32 in glibc on x86-64 and in FreeBSD's (offsetof, with clang 19 and
 // FreeBSD 14.3's headers), 28 in glibc on arm64, 20 on macOS.
 const i32 REGISTRY_STAT_GID = config::platform == Platform::Mac ? 20
@@ -27,4 +31,17 @@ bool registryGroupOf(const std::String& path, u32& group)
     return false;
   memcpy(&group, (const char*)buffer + REGISTRY_STAT_GID, 4);
   return true;
+}
+
+// Whether the process is in the group: its own, or one of its others.
+bool registryInGroup(u32 group)
+{
+  if (getegid() == group)
+    return true;
+  u32 groups[1024];
+  i32 count = getgroups(1024, groups);
+  for (i32 i = 0; i < count; ++i)
+    if (groups[i] == group)
+      return true;
+  return false;
 }
