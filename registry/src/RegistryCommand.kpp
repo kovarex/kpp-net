@@ -8,6 +8,8 @@ i32 main(i32 argc, char** argv)
     registry.store = store;
   if (const char* accounts = std::getenv("KPP_REGISTRY_ACCOUNTS"))
     registry.accounts = accounts;
+  if (const char* libraries = std::getenv("KPP_REGISTRY_LIBRARIES"))
+    registry.libraries = libraries;
   if (const char* archives = std::getenv("KPP_REGISTRY_ARCHIVES_URL"))
     registry.archivesUrl = archives;
   if (const char* publish = std::getenv("KPP_REGISTRY_PUBLISH_URL"))

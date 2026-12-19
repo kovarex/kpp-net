@@ -1,0 +1,7 @@
+# kpp.net's library pages (registry/README.md, "Library pages"): the list of the libraries and the page of each library
+# in kpp.net's store are registry.cgi's, made from the store when they are asked for; it reads the path the browser
+# asked for from REQUEST_URI. kppsite's files here stay files: kpp's own libraries' pages, kpp.json and search.js.
+RewriteEngine On
+RewriteRule ^(index\.html|search\.json)?$ /registry.cgi [L]
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteRule ^[a-z][a-z0-9_]*\.html$ /registry.cgi [L]

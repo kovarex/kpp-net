@@ -1,0 +1,475 @@
+// The library pages registry.cgi serves under /libraries/ (README.md, "Library pages"), where the .htaccess in the
+// site's release (public/libraries/.htaccess) sends them: the list of kpp.net's libraries, kpp's own from kppsite's
+// libraries/kpp.json and the store's from its index, and a page for each of the store's, made from its index file and
+// its newest release's archive each time one is asked for, so that it is never behind the store. kpp's own libraries'
+// pages are kppsite's files (libraries/NAME.html).
+
+constexpr html::HtmlTemplate registryListPage{R"(<h1>Libraries</h1>
+<p>kpp's own libraries come with kpp: <code>project.use("json")</code> in a build.kpp. The others are in kpp.net's registry, and a build.kpp names the lowest version it takes: <code>project.use("zlib", "1.3.2")</code>.</p>
+<p>Search: <input id="search" type="search" placeholder="name"></p>
+<table class="libraries">
+<thead><tr><th>Library</th><th>Latest release</th><th>What</th></tr></thead>
+<tbody>
+{{rows}}</tbody>
+</table>
+<script src="/libraries/search.js"></script>
+)"};
+
+constexpr html::HtmlTemplate registryListRow{R"(<tr><td><a href="{{link}}">{{name}}</a></td><td>{{version}}</td><td>{{summary}}</td></tr>
+)"};
+
+constexpr html::HtmlTemplate registryStorePage{R"(<p class="breadcrumb"><a href="/libraries/index.html">Libraries</a></p>
+<h1>{{name}}</h1>
+{{summary}}{{use}}<table class="facts">
+<tbody>
+{{facts}}</tbody>
+</table>
+<h2>Releases</h2>
+<table class="releases">
+<thead><tr><th>Version</th><th>Published</th><th>By</th><th>kpp</th><th>Files</th><th>Tree hash</th><th>Yanked</th></tr></thead>
+<tbody>
+{{releases}}</tbody>
+</table>
+{{options}}{{readme}})"};
+
+constexpr html::HtmlTemplate registrySummaryLine{R"(<p class="summary">{{summary}}</p>
+)"};
+
+constexpr html::HtmlTemplate registryUseLine{R"(<pre><code>project.use("{{name}}", "{{version}}");</code></pre>
+)"};
+
+constexpr html::HtmlTemplate registryFactRow{R"(<tr><th>{{fact}}</th><td>{{value}}</td></tr>
+)"};
+
+constexpr html::HtmlTemplate registryOutLink{R"(<a href="{{url}}" rel="nofollow">{{text}}</a>)"};
+
+constexpr html::HtmlTemplate registryLibraryLink{R"(<a href="/libraries/{{name}}.html">{{name}}</a>)"};
+
+constexpr html::HtmlTemplate registryScopeName{R"(<code>{{name}}::</code>, the library's scope)"};
+
+constexpr html::HtmlTemplate registryReleaseRow{R"(<tr><td>{{version}}</td><td>{{published}}</td><td>{{publisher}}</td><td>{{kpp}}</td><td><a href="{{archive}}">zip</a>, {{size}}</td><td><code title="{{tree}}">{{short}}</code></td><td>{{yanked}}</td></tr>
+)"};
+
+constexpr html::HtmlTemplate registryOptionTable{R"(<h2>Options</h2>
+<p>Those of {{version}}. A project sets one where it uses the library: <code>project.use("{{name}}").config("{{example}}", value)</code>.</p>
+<table class="options">
+<thead><tr><th>Option</th><th>Type</th><th>Default</th><th>What it does</th></tr></thead>
+<tbody>
+{{rows}}</tbody>
+</table>
+)"};
+
+constexpr html::HtmlTemplate registryOptionRow{R"(<tr><td><code>{{name}}</code></td><td>{{type}}</td><td>{{default}}</td><td>{{description}}</td></tr>
+)"};
+
+constexpr html::HtmlTemplate registryReadmeSection{R"(<section class="readme">
+{{readme}}</section>
+)"};
+
+constexpr html::HtmlTemplate registryNoLibraryPage{R"(<p class="breadcrumb"><a href="/libraries/index.html">Libraries</a></p>
+<h1>No library {{name}}</h1>
+<p>kpp.net has no library of that name: the <a href="/libraries/index.html">list of libraries</a> has every one.</p>
+)"};
+
+struct RegistryLibraryPages
+{
+  RegistryLibraryPages(const Registry& registry, std::StringView base) : registry(&registry), base(base) {}
+
+  // GET /libraries/ and /libraries/index.html: the list; /libraries/search.json: the list as JSON; /libraries/NAME.html:
+  // the page of the store's library NAME, kppsite's page of kpp's own library NAME (a redirect, unless it is the page
+  // asked for, which the site lacks then), or a page that says there is none (404).
+  void handle(const http::HttpRequest& request, http::HttpResponse& response, std::StringView route) const
+  {
+    if (request.method != "GET" && request.method != "HEAD")
+      throw RegistryError(405, "the library pages take a GET");
+    response.setHeader("Content-Type", "text/html; charset=utf-8");
+    response.setHeader("Cache-Control", "public, max-age=60");
+    response.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' https:; "
+                                                  "frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    response.setHeader("X-Content-Type-Options", "nosniff");
+    std::StringView rest = route.substr(std::StringView("/libraries").size());
+    if (rest.empty() || rest == "/" || rest == "/index.html")
+    {
+      this.list(response);
+      return;
+    }
+    if (rest == "/search.json")
+    {
+      this.search(response);
+      return;
+    }
+    std::StringView name = rest.endsWith(".html") ? rest.substr(1, rest.size() - 6) : std::StringView();
+    if (!registryName(name))
+    {
+      this.missing(response, rest.substr(1));
+      return;
+    }
+    this.library(response, name, route);
+  }
+
+  void list(http::HttpResponse& response) const
+  {
+    html::SafeHtml rows;
+    for (const RegistryListedLibrary& library : this.all())
+    {
+      std::String version = library.withKpp           ? std::String("comes with kpp")
+                            : library.version.empty() ? std::String("every release yanked")
+                                                      : library.version;
+      rows << registryListRow.render({{"link", library.page}, {"name", library.name}, {"version", version}, {"summary", library.summary}});
+    }
+    this.page(response, "Libraries", registryListPage.render({{"rows", rows}}));
+  }
+
+  // The list as JSON, for a search that needs more than the table: name, version, summary and page of each.
+  void search(http::HttpResponse& response) const
+  {
+    json::JsonValue list = json::JsonValue::array();
+    for (const RegistryListedLibrary& library : this.all())
+    {
+      json::JsonValue item = json::JsonValue::object();
+      item.set("name", library.name);
+      item.set("version", library.version);
+      item.set("summary", library.summary);
+      item.set("page", library.page);
+      list.push(item);
+    }
+    response.setHeader("Content-Type", "application/json");
+    response.body = json::writeJson(list) + "\n";
+  }
+
+  // kpp's own libraries and the store's, by name.
+  std::Vector<RegistryListedLibrary> all() const
+  {
+    std::Vector<RegistryListedLibrary> libraries = registryKppLibraries(this.registry->libraries);
+    std::String directory = this.registry->store + "/index";
+    if (!std::filesystem::is_directory(std::filesystem::path(directory)))
+      throw RegistryError(500, std::toString("the store ", this.registry->store, " is not set up: registry.cgi init makes it"));
+    for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(std::filesystem::path(directory)))
+    {
+      std::String file = entry.path().filename().string();
+      if (!file.endsWith(".json") || file == "config.json")
+        continue;
+      std::String name(std::StringView(file).substr(0, file.size() - 5));
+      json::JsonValue index = registryIndexOf(directory + "/" + file, name);
+      RegistryListedLibrary library;
+      library.name = name;
+      library.page = std::toString("/libraries/", name, ".html");
+      const json::JsonValue* newest = registryNewestRelease(index);
+      if (newest)
+        library.version = registryReleaseShown(*newest);
+      const json::JsonValue* summary = registryShownRelease(index).find("summary");
+      if (summary)
+        library.summary = summary->asString();
+      libraries.push_back(library);
+    }
+    std::sort(libraries.begin(), libraries.end(),
+              [](const RegistryListedLibrary& a, const RegistryListedLibrary& b) { return a.name < b.name; });
+    return libraries;
+  }
+
+  // The page of the store's library: what its newest release says of it, every release, and that release's options
+  // and README.
+  void library(http::HttpResponse& response, std::StringView name, std::StringView route) const
+  {
+    std::String path = std::toString(this.registry->store, "/index/", name, ".json");
+    if (!registryIsFile(path))
+    {
+      for (const RegistryListedLibrary& own : registryKppLibraries(this.registry->libraries))
+        if (own.name == name && own.page != std::toString(this.base, route))
+        {
+          response.redirect(own.page, 302);
+          return;
+        }
+      this.missing(response, name);
+      return;
+    }
+    json::JsonValue index = registryIndexOf(path, name);
+    const json::JsonValue& releases = index["releases"];
+    const json::JsonValue* newest = registryNewestRelease(index);
+    const json::JsonValue& shown = registryShownRelease(index);
+    html::SafeHtml summary;
+    if (const json::JsonValue* s = shown.find("summary"))
+      summary = registrySummaryLine.render({{"summary", s->asString()}});
+    html::SafeHtml use;
+    if (newest)
+      use = registryUseLine.render({{"name", std::String(name)}, {"version", (*newest)["version"].asString()}});
+    html::SafeHtml rows;
+    for (i32 i = releases.size() - 1; i >= 0; --i)
+      rows << this.releaseRow(releases[i]);
+    this.page(response, name,
+              registryStorePage.render({{"name", std::String(name)},
+                                        {"summary", summary},
+                                        {"use", use},
+                                        {"facts", this.facts(name, shown)},
+                                        {"releases", rows},
+                                        {"options", registryOptions(name, shown)},
+                                        {"readme", this.readme(shown)}}));
+  }
+
+  // What the release says of its library, and who maintains it.
+  html::SafeHtml facts(std::StringView name, const json::JsonValue& release) const
+  {
+    html::SafeHtml rows;
+    auto fact = [&rows](std::StringView what, const html::SafeHtml& value)
+    {
+      rows << registryFactRow.render({{"fact", std::String(what)}, {"value", value}});
+    };
+    fact("License", html::SafeHtml::escape(release["license"].asString()));
+    if (const json::JsonValue* homepage = release.find("homepage"))
+      fact("Homepage", registryOutLink.render({{"url", homepage->asString()}, {"text", homepage->asString()}}));
+    if (const json::JsonValue* repository = release.find("repository"))
+      fact("Repository", registryOutLink.render({{"url", repository->asString()}, {"text", repository->asString()}}));
+    if (const json::JsonValue* authors = release.find("authors"); authors && authors->size() > 0)
+      fact("Authors", html::SafeHtml::escape(registryJoined(*authors)));
+    if (const json::JsonValue* upstream = release.find("upstream"))
+      fact("Upstream", registryOutLink.render({{"url", (*upstream)["url"].asString()},
+                                               {"text", std::toString((*upstream)["name"].asString(), " ",
+                                                                      (*upstream)["version"].asString())}}));
+    const json::JsonValue* targets = release.find("targets");
+    fact("Platforms", html::SafeHtml::escape(targets ? registryJoined(*targets) : std::String("any that kpp builds for")));
+    html::SafeHtml uses;
+    const json::JsonValue* dependencies = release.find("dependencies");
+    for (i32 i = 0; dependencies && i < dependencies->size(); ++i)
+    {
+      const json::JsonValue& d = (*dependencies)[i];
+      if (i > 0)
+        uses << html::SafeHtml::escape(", ");
+      uses << registryLibraryLink.render({{"name", d["name"].asString()}});
+      if (const json::JsonValue* lowest = d.find("min"))
+        uses << html::SafeHtml::escape(std::toString(" ", lowest->asString(), " or later"));
+    }
+    fact("Uses", uses.str().empty() ? html::SafeHtml::escape("no other library") : uses);
+    const json::JsonValue* unscoped = release.find("unscoped");
+    fact("Names", unscoped && unscoped->asBool() ? html::SafeHtml::escape("global: the library is unscoped")
+                                                 : registryScopeName.render({{"name", std::String(name)}}));
+    RegistryOwners owners;
+    if (this.registry->readOwners(name, owners))
+    {
+      std::String shown;
+      for (const std::String& m : owners.maintainers)
+      {
+        bool owner = false;
+        for (const std::String& o : owners.owners)
+          owner = owner || o == m;
+        shown << (shown.empty() ? "" : ", ") << m << (owner ? " (owner)" : "");
+      }
+      fact("Maintainers", html::SafeHtml::escape(shown));
+    }
+    if (const json::JsonValue* converter = release.find("converter"))
+      fact("Converted by", html::SafeHtml::escape(std::toString("kpp ", converter->asString(), "'s converter")));
+    return rows;
+  }
+
+  html::SafeHtml releaseRow(const json::JsonValue& r) const
+  {
+    const json::JsonValue* kpp = r.find("kpp");
+    const json::JsonValue* yanked = r.find("yanked");
+    return registryReleaseRow.render({{"version", registryReleaseShown(r)},
+                                      {"published", registryShownTime(r["published"].asString())},
+                                      {"publisher", r["publisher"].asString()},
+                                      {"kpp", kpp && !kpp->isNull() ? kpp->asString() : std::String("any")},
+                                      {"archive", this.archiveUrl(r["archive"].asString())},
+                                      {"size", registryShownSize(r["size"].asInteger())},
+                                      {"tree", r["tree"].asString()},
+                                      {"short", registryShortTree(r["tree"].asString())},
+                                      {"yanked", yanked && !yanked->isNull() ? yanked->asString() : std::String()}});
+  }
+
+  // A release's archive, archives/hh/hex.zip in the store (its index's "archive"), at the archives' URL (config.json's).
+  std::String archiveUrl(std::StringView archive) const
+  {
+    std::StringView prefix = "archives/";
+    return this.registry->archivesUrl + std::String(archive.startsWith(prefix) ? archive.substr(prefix.size()) : archive);
+  }
+
+  // The README at the root of the release's archive, written as registryReadmeHtml writes it; none: nothing.
+  html::SafeHtml readme(const json::JsonValue& release) const
+  {
+    std::String archive = this.registry->store + "/" + release["archive"].asString();
+    if (!registryIsFile(archive))
+      throw RegistryError(500, std::toString("the store has no ", archive, ", which its index names: the store is damaged"));
+    for (const RegistryFile& file : registryUnzip(registryReadFile(archive), this.registry->limit))
+      if (file.path.find('/') == std::String::npos && registryLowerCase(file.path) == "readme.md")
+      {
+        const json::JsonValue* repository = release.find("repository");
+        std::String html = registryReadmeHtml(file.content, repository ? repository->asString() : std::String());
+        return registryReadmeSection.render({{"readme", html::SafeHtml::trusted(html)}});
+      }
+    return html::SafeHtml();
+  }
+
+  void missing(http::HttpResponse& response, std::StringView name) const
+  {
+    response.status = 404;
+    this.page(response, "No such library", registryNoLibraryPage.render({{"name", std::String(name)}}));
+  }
+
+  void page(http::HttpResponse& response, std::StringView title, const html::SafeHtml& content) const
+  {
+    // A page that the site's .htaccess sent here has no .cgi in its path; the account pages are registry.cgi's.
+    std::String program = this.base.empty() ? std::String("/registry.cgi") : this.base;
+    response.body = registryPage.render({{"title", std::String(title)}, {"account", program + "/account"}, {"content", content}}).str();
+  }
+
+  const Registry* registry = nullptr;
+  std::String base; // the program's path (/registry.cgi) in the request's; "" when a rewrite sent it here
+};
+
+// kpp's own libraries, as kppsite lists them in DIRECTORY/kpp.json (site/README.md): {"libraries": [{"name", "summary",
+// "page"}]}, each page a path from DIRECTORY or a URL. No file: none (a site without kppsite's pages).
+std::Vector<RegistryListedLibrary> registryKppLibraries(const std::String& directory)
+{
+  std::Vector<RegistryListedLibrary> libraries;
+  std::String path = directory + "/kpp.json";
+  if (!registryIsFile(path))
+    return libraries;
+  json::JsonValue list;
+  if (!json::tryParseJson(registryReadFile(path), list) || !list.isObject() || !list.contains("libraries") ||
+      !list["libraries"].isArray())
+    throw RegistryError(500, std::toString(path, " is not kppsite's list of kpp's libraries"));
+  for (i32 i = 0; i < list["libraries"].size(); ++i)
+  {
+    const json::JsonValue& item = list["libraries"][i];
+    const json::JsonValue* name = item.isObject() ? item.find("name") : nullptr;
+    const json::JsonValue* summary = item.isObject() ? item.find("summary") : nullptr;
+    const json::JsonValue* page = item.isObject() ? item.find("page") : nullptr;
+    if (!name || !name->isString() || !summary || !summary->isString() || !page || !page->isString())
+      throw RegistryError(500, std::toString(path, ": a library is {\"name\", \"summary\", \"page\"}"));
+    RegistryListedLibrary library;
+    library.name = name->asString();
+    library.summary = summary->asString();
+    library.page = page->asString().startsWith("https://") ? page->asString() : "/libraries/" + page->asString();
+    library.withKpp = true;
+    libraries.push_back(library);
+  }
+  return libraries;
+}
+
+// The store's index file of the library NAME, which a damaged store refuses (500).
+json::JsonValue registryIndexOf(const std::String& path, std::StringView name)
+{
+  json::JsonValue index;
+  if (!registryName(name) || !json::tryParseJson(registryReadFile(path), index) || !index.isObject() ||
+      !index.contains("name") || !index["name"].isString() || index["name"].asString() != name ||
+      !index.contains("releases") || !index["releases"].isArray() || index["releases"].size() == 0)
+    throw RegistryError(500, std::toString(path, " is not the index of a library ", name, ": the store is damaged"));
+  return index;
+}
+
+// The newest release of a library's index that is not yanked; none: nullptr.
+const json::JsonValue* registryNewestRelease(const json::JsonValue& index)
+{
+  const json::JsonValue& releases = index["releases"];
+  for (i32 i = releases.size() - 1; i >= 0; --i)
+  {
+    const json::JsonValue* yanked = releases[i].find("yanked");
+    if (!yanked || yanked->isNull())
+      return &releases[i];
+  }
+  return nullptr;
+}
+
+// The release whose fields a library's page shows: the newest that is not yanked, or the newest of all.
+const json::JsonValue& registryShownRelease(const json::JsonValue& index)
+{
+  const json::JsonValue* newest = registryNewestRelease(index);
+  const json::JsonValue& releases = index["releases"];
+  return newest ? *newest : releases[releases.size() - 1];
+}
+
+// A release as kpp names it: 1.3.2#1.
+std::String registryReleaseShown(const json::JsonValue& release)
+{
+  return std::toString(release["version"].asString(), "#", release["revision"].asInteger());
+}
+
+// The table of the release's options; none: nothing.
+html::SafeHtml registryOptions(std::StringView name, const json::JsonValue& release)
+{
+  const json::JsonValue* options = release.find("options");
+  if (!options || options->size() == 0)
+    return html::SafeHtml();
+  html::SafeHtml rows;
+  for (i32 i = 0; i < options->size(); ++i)
+  {
+    const json::JsonValue& o = (*options)[i];
+    std::String type = o["type"].asString();
+    if (const json::JsonValue* values = o.find("values"))
+      type << ": " << registryJoined(*values);
+    const json::JsonValue* given = o.find("default");
+    rows << registryOptionRow.render({{"name", o["name"].asString()},
+                                      {"type", type},
+                                      {"default", given ? json::writeJson(*given) : std::String("required")},
+                                      {"description", o["description"].asString()}});
+  }
+  return registryOptionTable.render({{"version", registryReleaseShown(release)},
+                                     {"name", std::String(name)},
+                                     {"example", (*options)[0]["name"].asString()},
+                                     {"rows", rows}});
+}
+
+// A README's Markdown as a library's page shows it: written safely (markdown's safe: raw HTML as the text it is, links
+// only to http, https and mailto URLs and relative ones), its links nofollow, and a link to a file of the library going
+// to that file in its repository (registryReadmeLink).
+std::String registryReadmeHtml(std::StringView text, std::StringView repository)
+{
+  markdown::MarkdownOptions options;
+  options.tables = true;
+  options.headingIds = true;
+  options.safe = true;
+  options.linkRel = "nofollow";
+  std::String base(repository);
+  options.rewriteLink = [base](const std::String& destination) -> std::String { return registryReadmeLink(base, destination); };
+  return markdown::markdownToHtml(text, options);
+}
+
+// Where a README's link goes: an anchor, a URL with a scheme and one to another host (//host/...) stay as they are; a
+// path, relative to the README or from the repository's root, is that file in the library's repository as GitHub names
+// it (REPOSITORY/blob/HEAD/PATH), and goes nowhere when the release names no repository.
+std::String registryReadmeLink(std::StringView repository, const std::String& destination)
+{
+  if (destination.empty() || destination.startsWith("#") || destination.startsWith("//"))
+    return destination;
+  for (char c : destination)
+  {
+    if (c == ':')
+      return destination;
+    if (c == '/' || c == '?' || c == '#')
+      break;
+  }
+  if (repository.empty())
+    return std::String();
+  std::StringView path = destination;
+  while (path.startsWith("/"))
+    path = path.substr(1);
+  std::StringView base = repository.endsWith("/") ? repository.substr(0, repository.size() - 1) : repository;
+  return std::toString(base, "/blob/HEAD/", path);
+}
+
+// A tree hash as the table of releases shows it, its first 12 hex digits (the whole hash is its title): sha256-tree:3f9c...
+// is 3f9c0b8e1a2d.
+std::String registryShortTree(std::StringView tree)
+{
+  u64 colon = tree.find(':');
+  std::StringView hex = colon == std::StringView::npos ? tree : tree.substr(colon + 1);
+  return std::String(hex.substr(0, hex.size() < 12 ? hex.size() : 12));
+}
+
+// A JSON list of strings as text: windows, linux.
+std::String registryJoined(const json::JsonValue& list)
+{
+  std::String text;
+  for (i32 i = 0; i < list.size(); ++i)
+    text << (i > 0 ? ", " : "") << list[i].asString();
+  return text;
+}
+
+// A size as a page shows it: 812 bytes, 48 KB, 3.1 MB.
+std::String registryShownSize(i64 bytes)
+{
+  if (bytes < 1024)
+    return std::toString(bytes, " bytes");
+  if (bytes < 1024 * 1024)
+    return std::toString((bytes + 512) / 1024, " KB");
+  return std::toString(std::fixed(f64(bytes) / (1024 * 1024), 1), " MB");
+}

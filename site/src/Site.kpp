@@ -67,6 +67,13 @@ constexpr html::HtmlTemplate siteReleaseTable{R"(<table class="releases">
 constexpr html::HtmlTemplate siteNotPublished{R"(<p>Not published to the registry yet: it is in the kpp repository's <a href="{{link}}">libraries/{{name}}</a>.</p>
 )"};
 
+// The page of one of kpp's own libraries on kpp.net (--registry-cgi), where they are not in the registry: they come with kpp.
+constexpr html::HtmlTemplate siteKppLibraryPage{R"(<p class="breadcrumb"><a href="index.html">Libraries</a></p>
+<h1>{{name}}</h1>
+<p>One of kpp's own libraries, which come with kpp: a build.kpp says <code>project.use("{{name}}")</code>. Its source is kpp's <a href="{{link}}">libraries/{{name}}</a>.</p>
+{{readme}}
+)"};
+
 const char* siteStyle = R"(body { font-family: system-ui, sans-serif; max-width: 52em; margin: 0 auto; padding: 0 1em; line-height: 1.5; color: #1b1b1b; }
 header { display: flex; gap: 1.5em; align-items: baseline; border-bottom: 1px solid #ddd; padding: 0.6em 0; }
 header .home { font-weight: bold; font-size: 1.3em; text-decoration: none; }
@@ -78,6 +85,8 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.92em; }
 table { border-collapse: collapse; margin: 1em 0; }
 th, td { border: 1px solid #ddd; padding: 0.3em 0.6em; vertical-align: top; }
 th { background: #f5f5f5; }
+table.facts th { text-align: left; }
+table.releases td { white-space: nowrap; }
 blockquote { border-left: 3px solid #ddd; margin-left: 0; padding-left: 1em; color: #444; }
 .path { color: #777; font-size: 0.85em; }
 )";
@@ -240,7 +249,8 @@ struct Site
   }
 
   // libraries/index.html, a page per library, and libraries/search.json: the repository's
-  // libraries and the registry's, by name.
+  // libraries and the registry's, by name. For kpp.net (--registry-cgi), the repository's in
+  // libraries/kpp.json instead (kppLibraries).
   void libraries()
   {
     std::Vector<std::String> names;
@@ -248,6 +258,12 @@ struct Site
       for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(std::filesystem::path(this.path("libraries"))))
         if (entry.is_directory() && siteIsFile(this.path("libraries/" + entry.path().filename().string() + "/build.kpp")))
           names.push_back(entry.path().filename().string());
+    if (this.options.registryCgi)
+    {
+      std::sort(names.begin(), names.end());
+      this.kppLibraries(names);
+      return;
+    }
     std::Vector<json::JsonValue> index;
     if (!this.options.registry.empty())
     {
@@ -296,6 +312,33 @@ struct Site
     }
     this.write("libraries/index.html", this.pageHtml("libraries/index.html", "Libraries", siteLibraryList.render({{"rows", rows}})));
     this.write("libraries/search.json", json::writeJson(search));
+    this.write("libraries/search.js", siteSearchScript);
+  }
+
+  // On kpp.net the list of the libraries and the pages of those in the store are registry.cgi's, made from the store
+  // when they are asked for (../registry/README.md, "Library pages"). The repository's libraries, which come with kpp,
+  // keep a page here, libraries/NAME.html, and registry.cgi reads them from libraries/kpp.json: each one's name, its
+  // README's summary and its page.
+  void kppLibraries(const std::Vector<std::String>& names)
+  {
+    json::JsonValue list = json::JsonValue::array();
+    for (const std::String& name : names)
+    {
+      std::String readme = "libraries/" + name + "/README.md";
+      bool hasReadme = siteIsFile(this.path(readme));
+      std::String page = "libraries/" + name + ".html";
+      html::SafeHtml readmeHtml = hasReadme ? this.renderMarkdown(readme, siteReadFile(this.path(readme))) : html::SafeHtml();
+      std::String link = this.options.sourceUrl + "/tree/master/libraries/" + url::urlEncode(name);
+      this.write(page, this.pageHtml(page, name, siteKppLibraryPage.render({{"name", name}, {"link", link}, {"readme", readmeHtml}})));
+      json::JsonValue item = json::JsonValue::object();
+      item.set("name", name);
+      item.set("summary", hasReadme ? siteSummary(siteReadFile(this.path(readme))) : std::String());
+      item.set("page", name + ".html");
+      list.push(item);
+    }
+    json::JsonValue kpp = json::JsonValue::object();
+    kpp.set("libraries", list);
+    this.write("libraries/kpp.json", json::writeJsonPretty(kpp) + "\n");
     this.write("libraries/search.js", siteSearchScript);
   }
 
@@ -425,16 +468,23 @@ i32 main(i32 argc, char** argv)
       options.registryUrl = argv[++i];
     else if (i + 1 < argc && arg == "--commit")
       options.commit = argv[++i];
+    else if (arg == "--registry-cgi")
+      options.registryCgi = true;
     else
     {
-      fprintf(stderr, "usage: kppsite --out DIR [--repository DIR] [--pages DIR]... [--registry DIR] [--commit TEXT]\n"
-                      "  [--source-url URL] [--registry-url URL]   (README.md)\n");
+      fprintf(stderr, "usage: kppsite --out DIR [--repository DIR] [--pages DIR]... [--registry DIR | --registry-cgi]\n"
+                      "  [--commit TEXT] [--source-url URL] [--registry-url URL]   (README.md)\n");
       return 2;
     }
   }
   if (options.out.empty())
   {
     fprintf(stderr, "kppsite: --out DIR is required\n");
+    return 2;
+  }
+  if (options.registryCgi && !options.registry.empty())
+  {
+    fprintf(stderr, "kppsite: --registry-cgi leaves the store's libraries to registry.cgi: give no --registry\n");
     return 2;
   }
   if (options.pageRoots.empty())

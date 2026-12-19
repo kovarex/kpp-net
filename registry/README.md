@@ -5,7 +5,7 @@ once the code it mails their publisher confirms each, writes them into the store
 serves as static files, laid out as kpp's
 [kppnet/registry/layout.md](https://github.com/kovarex/kpp/blob/master/kppnet/registry/layout.md) says. It is a kpp
 CGI program (the `http` library's `httpCgi`): NFS's Apache runs it for each request, as the web server's user. Builds
-read the store's files directly; only publishing and the accounts go through the program.
+read the store's files directly; only publishing, the accounts and the library pages go through the program.
 
 ## A publish
 
@@ -97,6 +97,36 @@ network address 10 and everyone together 60 (`limits.json`). The pages refuse a 
 (its `Origin`) and a key's removal or a sign-out without the session's form token. The accounts' `log/YYYY-MM.jsonl`,
 which the web does not serve, has a line for each new account, key added and key removed.
 
+## Library pages
+
+https://kpp.net/libraries/ lists every library, and each library of the store has a page there, which registry.cgi
+makes from the store when it is asked for, so that no page is behind the store. The site's
+[public/libraries/.htaccess](public/libraries/.htaccess), which kpp.net's release installs, sends those paths to it
+(mod_rewrite), and registry.cgi reads the path asked for from `REQUEST_URI`; https://kpp.net/registry.cgi/libraries/...
+answers the same.
+
+- **The list,** `/libraries/` and `/libraries/index.html`: kpp's own libraries, which come with kpp and which kppsite
+  lists in the site's `libraries/kpp.json` ([../site/README.md](../site/README.md), `--registry-cgi`), and the
+  store's, by name, each with its newest release that is not yanked and its summary; a search box filters it.
+  `/libraries/search.json` is the list as JSON: each library's `name`, `version`, `summary` and `page`.
+- **A library's page,** `/libraries/NAME.html`, from its index file: what its newest release that is not yanked says
+  (the summary, the `project.use` line, the licence, homepage, repository, authors, upstream, platforms, the libraries
+  it uses and its scope), its maintainers (the accounts' `names/`), every release, newest first (when, by whom, the
+  lowest kpp, the archive and its size, the tree hash, why it was yanked), that release's options, and the README at
+  the root of its archive. The README is its publisher's Markdown, written with the markdown library's `safe` (raw
+  HTML as the text it is, links only to http, https and mailto URLs and relative ones) and its links
+  `rel="nofollow"`; a relative link goes to that file in the release's repository, `REPOSITORY/blob/HEAD/PATH`
+  (GitHub's form), and without a repository nowhere.
+- kpp's own libraries' pages are kppsite's files there, `libraries/NAME.html`, which the .htaccess leaves alone
+  (`registry.cgi/libraries/NAME.html` sends a browser to one). Any other name is a page that says there is none (404).
+- The pages may be kept for a minute (`Cache-Control: public, max-age=60`, as the index's), and they run no script but
+  the site's own (`Content-Security-Policy`).
+- A library of kpp.net takes no name of kpp's own (kpp.json's): its publish is refused (403).
+
+Measured with e2e/run.sh's Apache and registry.cgi's release build, 5 requests each over HTTPS from the same machine:
+the list 5 to 8 ms, zlib's page 10 to 15 ms (it reads the 671 KB archive for the README), minizip's 8 to 9 ms, and a
+file of the store, served by Apache alone, 4 ms.
+
 ## The admin's commands
 
 They run over SSH, as the site's own user:
@@ -111,7 +141,8 @@ They run over SSH, as the site's own user:
 | `registry.cgi refuse NAME` | removes the release a new name waits with, and mails its publisher |
 
 The store is `/home/public/registry`, which the web serves, and the accounts are `/home/protected/registry`, which
-scripts reach and the web does not; `KPP_REGISTRY_STORE` and `KPP_REGISTRY_ACCOUNTS` name other directories. `init`
+scripts reach and the web does not; `KPP_REGISTRY_STORE` and `KPP_REGISTRY_ACCOUNTS` name other directories, and
+`KPP_REGISTRY_LIBRARIES` another than `/home/public/libraries`, where the library pages read kpp.json. `init`
 writes `https://kpp.net/registry/archives/` and `https://kpp.net/registry.cgi/publish` into config.json
 (`KPP_REGISTRY_ARCHIVES_URL` and `KPP_REGISTRY_PUBLISH_URL` name others). The account pages take forms from
 `https://kpp.net` (`KPP_REGISTRY_SITE`) and mail with `/usr/bin/sendmail` (`KPP_REGISTRY_SENDMAIL`) from
@@ -125,21 +156,24 @@ e2e/run.sh sets its directories up without Linux's setgid bit, as NFS's are.
 
 ## Building and testing
 
-- `kpp --test` here runs its 45 tests ([src/RegistryTests.kpp](src/RegistryTests.kpp)): SHA-512 and Ed25519 against
+- `kpp --test` here runs its 49 tests ([src/RegistryTests.kpp](src/RegistryTests.kpp)): SHA-512 and Ed25519 against
   RFC 8032's vectors and Python's (fixture/vectors.py prints them), the OpenSSH signatures of fixture/signatures/
   (fixture/make.sh makes them, with keys it deletes after), the zip reader against damaged archives, the release's
   fields, and whole publishes into a temporary store, confirmed with their codes and approved, which must be byte for
   byte the store that `kpp publish --store` wrote for the same releases (fixture/store/), and what a release that
-  waits goes through (codes, admins, the pages, what ends it, the mail's limits); and the accounts
+  waits goes through (codes, admins, the pages, what ends it, the mail's limits), the library pages of such a store
+  and a README written safely; and the accounts
   ([src/RegistryAccountTests.kpp](src/RegistryAccountTests.kpp)): kpp login's requests and the account pages, with the
   mail kept in an outbox and a clock that the tests move.
-- `kpp --release` builds registry.cgi. kpp.net's is a static FreeBSD 14.3 program, `kpp --target freebsd --release`
+- `kpp --release` builds registry.cgi, with kpp 0.2.2294 or later (build.kpp's `minimumKpp`: the markdown library's
+  `safe`). kpp.net's is a static FreeBSD 14.3 program, `kpp --target freebsd --release`
   with kpp's Windows package, which carries FreeBSD's sysroot. CI builds it from every master that passes and
   publishes it as the release kpp-net-<run>, which kpp's kpp-deploy.sh installs on kpp.net
   ([RUNBOOK.md](../RUNBOOK.md), step 7).
 - [e2e/run.sh](e2e/run.sh) `KPP ZLIB MINIZIP`, as root on Linux, runs registry.cgi under an Apache that is set up as
   NFS's: the CGI program runs as the web server's user and the admin's commands as another user of its group. kpp
   publish sends the zlib and minizip ports to it over HTTPS, each confirmed with the code its mail holds, minizip a
-  new name that the admin approves with `registry.cgi approve`; then come the refusals, a program built from the
-  registry, kpp update to a new revision, a build into an empty cache and one with the server stopped (15 s). It
-  needs kpp 0.2.2260 or later, which publishes over HTTPS.
+  new name that the admin approves with `registry.cgi approve`; then come the refusals, the library pages through the
+  site's .htaccess (kppsite's files beside them stay files), a program built from the registry, kpp update to a new
+  revision, a build into an empty cache and one with the server stopped (11 s). It needs kpp 0.2.2294 or later, as the
+  build does.

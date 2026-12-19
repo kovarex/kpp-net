@@ -579,6 +579,44 @@ suite Text
 }
 
 // A release's fields as kpp publish sends them, and its place after the library's releases.
+// A README on a library's page: raw HTML is text, a javascript: link links nowhere, a path goes to the file in the
+// library's repository, and an anchor, a URL and another host's link stay.
+test AReadmeOnALibrarySPage
+{
+  std::String html = registryReadmeHtml("# x\n\n<script>alert(1)</script>\n\n[a](javascript:alert(1)) [b](docs/b.md) [c](/LICENSE) "
+                                        "[d](#x) [e](https://e.test/) [f](//f.test/)\n",
+                                        "https://github.com/k/x");
+  check(html.find("<script>") == std::String::npos, html);
+  check(html.find("&lt;script&gt;alert(1)&lt;/script&gt;") != std::String::npos, html);
+  check(html.find("<a href=\"\" rel=\"nofollow\">a</a>") != std::String::npos, html);
+  check(html.find("<a href=\"https://github.com/k/x/blob/HEAD/docs/b.md\" rel=\"nofollow\">b</a>") != std::String::npos, html);
+  check(html.find("<a href=\"https://github.com/k/x/blob/HEAD/LICENSE\" rel=\"nofollow\">c</a>") != std::String::npos, html);
+  check(html.find("<a href=\"#x\" rel=\"nofollow\">d</a>") != std::String::npos, html);
+  check(html.find("<a href=\"https://e.test/\" rel=\"nofollow\">e</a>") != std::String::npos, html);
+  check(html.find("<a href=\"//f.test/\" rel=\"nofollow\">f</a>") != std::String::npos, html);
+  check(registryReadmeLink("", "docs/b.md").empty());
+  check(registryReadmeLink("https://github.com/k/x/", "b.md?plain=1#L2") == "https://github.com/k/x/blob/HEAD/b.md?plain=1#L2");
+  check(registryReadmeLink("https://github.com/k/x", "mailto:k@x.test") == "mailto:k@x.test");
+}
+
+// The release a library's page shows is its newest that is not yanked, else its newest; sizes as the page shows them.
+test ReleasesAsTheLibraryPagesShowThem
+{
+  json::JsonValue index = json::parseJson(R"({"name": "x", "releases": [{"version": "1.0.0", "revision": 0, "yanked": null},
+                                                                      {"version": "1.0.0", "revision": 1, "yanked": "broken"}]})");
+  require(registryNewestRelease(index) != nullptr);
+  check(registryReleaseShown(*registryNewestRelease(index)) == "1.0.0#0");
+  check(registryReleaseShown(registryShownRelease(index)) == "1.0.0#0");
+  json::JsonValue yanked = json::parseJson(R"({"name": "x", "releases": [{"version": "1.0.0", "revision": 0, "yanked": "old"},
+                                                                       {"version": "1.0.0", "revision": 1, "yanked": "broken"}]})");
+  check(registryNewestRelease(yanked) == nullptr);
+  check(registryReleaseShown(registryShownRelease(yanked)) == "1.0.0#1");
+  check(registryShownSize(812) == "812 bytes");
+  check(registryShownSize(13513) == "13 KB");
+  check(registryShownSize(3250586) == "3.1 MB", registryShownSize(3250586));
+  check(registryShortTree("sha256-tree:995bb313d6da22e3c1a5680d97e38a9f19b06dec1786005fa4d23231cbdb01b7") == "995bb313d6da");
+}
+
 suite Releases
 {
   // A release of greet 1.0.0#0 that every check takes, with the JSON's members in place of its own.
@@ -1245,6 +1283,104 @@ suite Publishing
     check(refused.status == 429, refused.body);
     check(has(refused.body, "kpp.net mailed alice 30 codes for releases in the last hour"), refused.body);
     registry.clock += 3600;
+    check(send(registry, 0).status == 200);
+  }
+
+  // The registry's libraries/: kppsite's kpp.json there lists json, one of kpp's own libraries.
+  void withKppLibraries(Registry& registry, std::StringView list)
+  {
+    registry.libraries = (std::filesystem::path(registry.store).parent_path() / std::filesystem::path("libraries")).string();
+    registryWriteFile(registry.libraries + "/kpp.json", list);
+  }
+
+  // The library pages (README.md, "Library pages"), as the site's .htaccess sends them and as registry.cgi's own paths:
+  // the list holds kpp's own libraries and the store's, by name; a library's page its releases, newest first, what its
+  // newest release says of it, that release's options and its README; kpp's own library's page is kppsite's, and a
+  // name that neither has is a 404.
+  test TheLibraryPages
+  {
+    Registry registry = registryFor("library-pages", {"alice"});
+    withKppLibraries(registry, R"({"libraries": [{"name": "json", "summary": "JSON for kpp", "page": "json.html"}]})");
+    published(registry, 0);
+    published(registry, 1);
+    http::HttpResponse list = page(registry, "GET", "/libraries/", {}, "");
+    require(list.status == 200, list.body);
+    std::String greetRow = "<tr><td><a href=\"/libraries/greet.html\">greet</a></td><td>1.0.0#1</td><td>Says hello: the "
+                           "registry&#39;s test library</td></tr>";
+    std::String jsonRow = "<tr><td><a href=\"/libraries/json.html\">json</a></td><td>comes with kpp</td><td>JSON for kpp</td></tr>";
+    check(has(list.body, greetRow), list.body);
+    check(has(list.body, jsonRow), list.body);
+    check(list.body.find(greetRow) < list.body.find(jsonRow));
+    check(has(list.body, "<a href=\"/registry.cgi/account\">Account</a>"), list.body);
+    check(headerOf(list, "Cache-Control") == "public, max-age=60");
+    check(has(headerOf(list, "Content-Security-Policy"), "script-src 'self'"));
+    check(page(registry, "GET", "/libraries/index.html", {}, "").body == list.body);
+    check(page(registry, "GET", "/registry.cgi/libraries", {}, "").body == list.body);
+    json::JsonValue search = json::parseJson(page(registry, "GET", "/libraries/search.json", {}, "").body);
+    require(search.size() == 2);
+    check(search[0]["name"].asString() == "greet" && search[0]["version"].asString() == "1.0.0#1");
+    check(search[1]["name"].asString() == "json" && search[1]["version"].asString().empty());
+    check(search[1]["page"].asString() == "/libraries/json.html");
+
+    http::HttpResponse greet = page(registry, "GET", "/libraries/greet.html", {}, "");
+    require(greet.status == 200, greet.body);
+    std::String& g = greet.body;
+    check(has(g, "<title>greet - kpp.net</title>"), g);
+    check(has(g, "<h1>greet</h1>\n<p class=\"summary\">Says hello: the registry&#39;s test library</p>\n"), g);
+    check(has(g, "<pre><code>project.use(\"greet\", \"1.0.0\");</code></pre>"), g);
+    check(has(g, "<tr><th>License</th><td>Apache-2.0 WITH LLVM-exception</td></tr>"), g);
+    check(has(g, "<tr><th>Platforms</th><td>any that kpp builds for</td></tr>"), g);
+    check(has(g, "<tr><th>Uses</th><td>no other library</td></tr>"), g);
+    check(has(g, "<tr><th>Names</th><td><code>greet::</code>, the library's scope</td></tr>"), g);
+    check(has(g, "<tr><th>Maintainers</th><td>alice (owner)</td></tr>"), g);
+    json::JsonValue second = entryOf(1);
+    std::String newest = std::toString("<tr><td>1.0.0#1</td><td>2026-12-07 14:20 UTC</td><td>alice</td><td>any</td><td><a href=\"",
+                                       "https://registry.test/registry/archives/", second["archive"].asString().substr(9),
+                                       "\">zip</a>, 13 KB</td><td><code title=\"", second["tree"].asString(), "\">",
+                                       second["tree"].asString().substr(12, 12), "</code></td><td></td></tr>");
+    check(has(g, newest), g);
+    check(g.find(newest) < g.find("<tr><td>1.0.0#0</td>"));
+    check(has(g, "<tr><td><code>loud</code></td><td>bool</td><td>false</td><td>Says it louder</td></tr>"), g);
+    check(has(g, "<code>project.use(\"greet\").config(\"loud\", value)</code>"), g);
+    // The README of 1.0.0#1's archive.
+    check(has(g, "<section class=\"readme\">\n<h1 id=\"greet\">greet</h1>\n<p>Says hello: the test library of kpp.net"), g);
+    check(page(registry, "GET", "/registry.cgi/libraries/greet.html", {}, "").body == g);
+
+    // 1.1.0#0 has no options.
+    published(registry, 2);
+    std::String later = page(registry, "GET", "/libraries/greet.html", {}, "").body;
+    check(has(later, "<pre><code>project.use(\"greet\", \"1.1.0\");</code></pre>"), later);
+    check(!has(later, "<h2>Options</h2>"), later);
+    check(has(page(registry, "GET", "/libraries/", {}, "").body, "<td>1.1.0#0</td>"));
+
+    // kpp's own library's page is kppsite's file, which the site has where the .htaccess sends no request for it here.
+    http::HttpResponse own = page(registry, "GET", "/registry.cgi/libraries/json.html", {}, "");
+    check(own.status == 302, own.status);
+    check(headerOf(own, "Location") == "/libraries/json.html", headerOf(own, "Location"));
+    check(page(registry, "GET", "/libraries/json.html", {}, "").status == 404);
+    for (std::StringView missing : {"/libraries/nothing.html", "/libraries/Greet.html", "/libraries/greet", "/libraries/a/b.html"})
+    {
+      http::HttpResponse none = page(registry, "GET", missing, {}, "");
+      check(none.status == 404, missing);
+      check(has(none.body, "<h1>No library "), none.body);
+    }
+    check(page(registry, "POST", "/libraries/", {}, "").status == 405);
+  }
+
+  // A name of one of kpp's own libraries is no library of kpp.net's; a damaged kpp.json is the site's error.
+  test KppSOwnNamesAreNotTaken
+  {
+    Registry registry = registryFor("kpp-own-names", {"alice"});
+    withKppLibraries(registry, R"({"libraries": [{"name": "greet", "summary": "Says hello", "page": "greet.html"}]})");
+    http::HttpResponse refused = send(registry, 0);
+    check(refused.status == 403, refused.body);
+    check(has(refused.body, "greet is one of kpp's own libraries, which come with kpp (https://registry.test/libraries/greet.html): "
+                            "a library of kpp.net takes another name"),
+          refused.body);
+    withKppLibraries(registry, "[]");
+    check(send(registry, 0).status == 500);
+    check(page(registry, "GET", "/libraries/", {}, "").status == 500);
+    withKppLibraries(registry, R"({"libraries": []})");
     check(send(registry, 0).status == 200);
   }
 }

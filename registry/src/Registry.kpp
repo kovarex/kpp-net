@@ -40,7 +40,8 @@ struct Registry
 
   // The answer to a request: POST .../publish takes a release, which waits until POST .../publish/confirm brings its
   // code; POST .../login/code and .../login/key are kpp login's; .../account and what is under it the account pages;
-  // GET of the program itself says what it is.
+  // /libraries/ and what is under it the library pages, which the site's .htaccess sends here; GET of the program
+  // itself says what it is.
   void handle(const http::HttpRequest& request, http::HttpResponse& response)
   {
     response.setHeader("Content-Type", "text/plain; charset=utf-8");
@@ -78,13 +79,19 @@ struct Registry
         pages.handle(request, response, route);
         return;
       }
+      if (route == "/libraries" || route.startsWith("/libraries/"))
+      {
+        RegistryLibraryPages pages(this, base);
+        pages.handle(request, response, route);
+        return;
+      }
       if (route.empty() || route == "/")
       {
         response.body = "kpp.net's registry: kpp publish sends a library's releases to publish here, which its publisher's "
                         "emailed code confirms, kpp login adds a computer's key to an account (https://github.com/kovarex/kpp-net)\n";
         return;
       }
-      throw RegistryError(404, std::toString("the registry has no ", route.substr(1), " (it takes publish, login and account)"));
+      throw RegistryError(404, std::toString("the registry has no ", route.substr(1), " (it takes publish, login, account and libraries)"));
     }
     catch (const RegistryError& e)
     {
@@ -248,6 +255,7 @@ struct Registry
   }
 
   std::String store = "/home/public/registry";                     // the store, which https://kpp.net/registry/ serves
+  std::String libraries = "/home/public/libraries";                // kppsite's kpp.json, kpp's own libraries (/libraries/)
   std::String accounts = "/home/protected/registry";               // maintainers/, names/, the lock: for scripts, not the web
   std::String archivesUrl = "https://kpp.net/registry/archives/";  // config.json's archives
   std::String publishUrl = "https://kpp.net/registry.cgi/publish"; // config.json's publish, where kpp publish sends releases

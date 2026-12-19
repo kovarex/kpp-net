@@ -1,0 +1,10 @@
+// A library in kpp.net's list of libraries (RegistryLibraryPages): one of kpp's own, which come with kpp and which
+// kppsite lists in libraries/kpp.json, or one of the store's.
+struct RegistryListedLibrary
+{
+  std::String name;
+  std::String version;  // the store's newest release that is not yanked (1.3.2#1); "": kpp's own, or every release yanked
+  std::String summary;
+  std::String page;     // its page: a path from the site's root (/libraries/zlib.html) or a URL
+  bool withKpp = false; // one of kpp's own libraries
+};

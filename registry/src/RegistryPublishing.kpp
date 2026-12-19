@@ -251,6 +251,12 @@ struct RegistryPublishing
     if (!known && registryReservedName(release.name))
       throw RegistryError(403, std::toString(release.name, " is a name no library takes (kpp's, the standard library's or a ",
                                              "word of the language)"));
+    if (!known)
+      for (const RegistryListedLibrary& own : registryKppLibraries(this.registry->libraries))
+        if (own.name == release.name)
+          throw RegistryError(403, std::toString(release.name, " is one of kpp's own libraries, which come with kpp (",
+                                                 own.page.startsWith("/") ? this.registry->site : std::String(), own.page,
+                                                 "): a library of kpp.net takes another name"));
     std::String indexPath = this.registry->store + "/index/" + release.name + ".json";
     index = json::JsonValue::object();
     if (registryIsFile(indexPath))

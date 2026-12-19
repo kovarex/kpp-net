@@ -39,8 +39,8 @@ The design, with what NFS offers, is in
 | [deploy/kpp-deploy.conf](deploy/kpp-deploy.conf) | kpp.net's values for kpp's kpp-deploy.sh, which installs kpp-net's latest release on kpp.net: CI builds every master that passes into one |
 | [git/post-receive](git/post-receive) | the hook on kpp.net that pushes every update to GitHub (if NFS allows outbound connections) |
 | [backup/pull-backup.ps1](backup/pull-backup.ps1) | the daily pull of kpp.net's repositories and registry files to PC-PRACOVNA (NFS allows automated SSH for one backup a day) |
-| [site/](site/README.md) | kppsite, the site generator in kpp: kpp's readme as the front page, docs and library pages as static files (stage 1) |
-| [registry/](registry/README.md) | `registry.cgi`, the registry's service in kpp: maintainers' signed releases checked, confirmed with the code mailed to their publisher (a new name approved by an admin) and written into the store (stage 2); the accounts; and the admin's commands |
+| [site/](site/README.md) | kppsite, the site generator in kpp: kpp's readme as the front page, docs and the pages of kpp's own libraries as static files (stage 1) |
+| [registry/](registry/README.md) | `registry.cgi`, the registry's service in kpp: maintainers' signed releases checked, confirmed with the code mailed to their publisher (a new name approved by an admin) and written into the store (stage 2); the accounts; the library list and the store's libraries' pages, made from the store when asked for; and the admin's commands |
 | [registry/tree_hash.py](registry/tree_hash.py) | a copy of kpp's reference tree hash, with which the backup checks every archive; CI fails when it is not kpp's |
 
 An earlier version of this directory held a self-hosted Forgejo kit for a rented VM. It was

@@ -7,4 +7,5 @@ struct SiteOptions
   std::String sourceUrl = "https://github.com/kovarex/kpp"; // where a link to a file that is not a page goes
   std::String registryUrl = "https://kpp.net/registry/";    // where the archives are
   std::String commit;                                   // the repository's commit, named in every page's footer
+  bool registryCgi = false; // kpp.net: the library list is registry.cgi's, which reads kpp's own from libraries/kpp.json
 };

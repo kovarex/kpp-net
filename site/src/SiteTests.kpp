@@ -76,3 +76,42 @@ test aLibrarySReleases
   // The newest release first.
   check(table.find("1.1.0") < table.find("1.0.0"));
 }
+
+// --registry-cgi (kpp.net): the list of the libraries is registry.cgi's, which reads the repository's from
+// libraries/kpp.json; their README pages are kppsite's, as without it.
+test kppNetSLibraryList
+{
+  std::String root = (std::filesystem::temp_directory_path() / std::filesystem::path("kppsite-registry-cgi")).string();
+  std::filesystem::remove_all(std::filesystem::path(root));
+  siteWriteFile(root + "/repository/readme.md", "# kpp\n\nThe fixture.\n");
+  siteWriteFile(root + "/repository/libraries/greet/build.kpp", "// greet\n");
+  siteWriteFile(root + "/repository/libraries/greet/README.md", "# greet\n\nSays *hello*.\n");
+  siteWriteFile(root + "/repository/libraries/bare/build.kpp", "// bare\n");
+  SiteOptions options;
+  options.repository = root + "/repository";
+  options.out = root + "/out";
+  options.pageRoots.push_back("libraries");
+  options.registryCgi = true;
+  Site site(options);
+  site.run();
+  json::JsonValue kpp = json::parseJson(siteReadFile(options.out + "/libraries/kpp.json"));
+  bool list = siteIsFile(options.out + "/libraries/index.html") || siteIsFile(options.out + "/libraries/search.json");
+  std::String greet = siteReadFile(options.out + "/libraries/greet.html");
+  std::String bare = siteReadFile(options.out + "/libraries/bare.html");
+  bool readme = siteIsFile(options.out + "/libraries/greet/README.html");
+  bool script = siteIsFile(options.out + "/libraries/search.js");
+  std::filesystem::remove_all(std::filesystem::path(root));
+  require(kpp["libraries"].size() == 2);
+  check(kpp["libraries"][0]["name"].asString() == "bare");
+  check(kpp["libraries"][0]["summary"].asString().empty());
+  check(kpp["libraries"][0]["page"].asString() == "bare.html");
+  check(kpp["libraries"][1]["name"].asString() == "greet");
+  check(kpp["libraries"][1]["summary"].asString() == "Says hello.");
+  check(kpp["libraries"][1]["page"].asString() == "greet.html");
+  check(!list);
+  check(readme && script);
+  check(greet.find("a build.kpp says <code>project.use(\"greet\")</code>. Its source is kpp's <a href=\"https://github.com/kovarex/"
+                   "kpp/tree/master/libraries/greet\">libraries/greet</a>.</p>\n<h1 id=\"greet\">greet</h1>") != std::String::npos,
+        greet);
+  check(bare.find("<h1>bare</h1>") != std::String::npos, bare);
+}
