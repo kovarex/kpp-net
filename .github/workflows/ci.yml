@@ -7,9 +7,10 @@
 # registry/e2e/run.sh, registry.cgi under Apache with the zlib and minizip ports published to it; and
 # registry/tree_hash.py compared with kpp's. registry.cgi for FreeBSD is packed with kppsite's pages of kpp's
 # repository and registry/public/ as kpp.net's package (kpp-net-site.tar.gz), which the FreeBSD VM installs with kpp's
-# tools/deploy/kpp-deploy.sh; every push to master that passes, and every run by hand on master (kpp's readme or docs
-# changed: kpp.net's pages are made from them), publishes it as the GitHub release kpp-net-<run>, which
-# kpp-deploy.sh installs on kpp.net, run there by hand (deploy/kpp-deploy.conf, RUNBOOK.md step 7).
+# tools/deploy/kpp-deploy.sh; every push to master that passes, every run by hand on master, and the nightly run
+# when kpp's release is not the one the latest package was made with (kpp.net's pages are kpp's readme and docs),
+# publishes it as the GitHub release kpp-net-<run>, which kpp-deploy.sh --if-new installs on kpp.net, run there
+# hourly by a scheduled task (deploy/kpp-deploy.conf, RUNBOOK.md step 7).
 # Nothing here connects to kpp.net.
 name: ci
 
@@ -388,13 +389,14 @@ jobs:
           fi
           [ "$passed" = yes ]
 
-  # A push to master, or a run by hand on master, that passed: the package as the release kpp-net-<run number> (its tag made here, at
+  # A push to master, a run by hand on master, or the nightly run with a kpp release the latest package was not
+  # made with, that passed: the package as the release kpp-net-<run number> (its tag made here, at
   # the commit built), GitHub's latest, which kpp-deploy.sh on kpp.net downloads without a token. Two
   # pushes' runs can finish in either order: one release job at a time, and only the highest run number is
   # made the latest.
   release:
-    needs: [linux, package, freebsd]
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/master'
+    needs: [kpp, linux, package, freebsd]
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && github.ref == 'refs/heads/master'
     concurrency:
       group: kpp-net-release
       cancel-in-progress: false
@@ -410,12 +412,20 @@ jobs:
       - name: GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
+          KPP_TAG: ${{ needs.kpp.outputs.tag }}
         run: |
           set -e
           tag="kpp-net-$GITHUB_RUN_NUMBER"
+          made="pages of kpp $KPP_TAG, commit $GITHUB_SHA"
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            latest=$(gh release view --repo "$GITHUB_REPOSITORY" --json body -q .body 2> /dev/null || true)
+            case "$latest" in
+              *"$made"*) echo "the latest release already has $made: none made"; exit 0 ;;
+            esac
+          fi
           gh release create "$tag" kpp-net-site.tar.gz kpp-net-site.tar.gz.sha256 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
             --title "$tag (${GITHUB_SHA:0:10})" \
-            --notes "kpp.net's package: registry.cgi for FreeBSD 14.3, commit $GITHUB_SHA, built by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID. On kpp.net: sh /home/protected/kpp-deploy.sh (the latest) or sh /home/protected/kpp-deploy.sh $tag (RUNBOOK.md, step 7)."
+            --notes "kpp.net's package: registry.cgi for FreeBSD 14.3, $made, built by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID. On kpp.net: sh /home/protected/kpp-deploy.sh (the latest) or sh /home/protected/kpp-deploy.sh $tag (RUNBOOK.md, step 7)."
           newest=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName -q '.[].tagName' | sed -n 's/^kpp-net-\([0-9][0-9]*\)$/\1/p' | sort -n | tail -n 1)
           if [ "$newest" = "$GITHUB_RUN_NUMBER" ]; then
             gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --latest
