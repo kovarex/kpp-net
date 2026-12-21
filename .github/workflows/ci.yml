@@ -7,8 +7,9 @@
 # registry/e2e/run.sh, registry.cgi under Apache with the zlib and minizip ports published to it; and
 # registry/tree_hash.py compared with kpp's. registry.cgi for FreeBSD is packed with kppsite's pages of kpp's
 # repository and registry/public/ as kpp.net's package (kpp-net-site.tar.gz), which the FreeBSD VM installs with kpp's
-# tools/deploy/kpp-deploy.sh; every push to master that passes publishes it as the GitHub release kpp-net-<run>,
-# which kpp-deploy.sh installs on kpp.net, run there by hand (deploy/kpp-deploy.conf, RUNBOOK.md step 7).
+# tools/deploy/kpp-deploy.sh; every push to master that passes, and every run by hand on master (kpp's readme or docs
+# changed: kpp.net's pages are made from them), publishes it as the GitHub release kpp-net-<run>, which
+# kpp-deploy.sh installs on kpp.net, run there by hand (deploy/kpp-deploy.conf, RUNBOOK.md step 7).
 # Nothing here connects to kpp.net.
 name: ci
 
@@ -387,13 +388,13 @@ jobs:
           fi
           [ "$passed" = yes ]
 
-  # A push to master that passed: the package as the release kpp-net-<run number> (its tag made here, at
+  # A push to master, or a run by hand on master, that passed: the package as the release kpp-net-<run number> (its tag made here, at
   # the commit built), GitHub's latest, which kpp-deploy.sh on kpp.net downloads without a token. Two
   # pushes' runs can finish in either order: one release job at a time, and only the highest run number is
   # made the latest.
   release:
     needs: [linux, package, freebsd]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/master'
     concurrency:
       group: kpp-net-release
       cancel-in-progress: false
