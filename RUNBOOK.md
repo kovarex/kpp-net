@@ -255,7 +255,8 @@ Without these settings it skips kpp.net and says so.
   `kpp-net-<run>`, and so does the nightly run when kpp has released since the latest one (kpp.net's pages are
   kpp's readme and docs at its latest release); Actions > ci > Run workflow on master makes one at once.
 - **Deployed by itself:** a scheduled task in NearlyFreeSpeech.NET's site panel (Manage Scheduled Tasks), once:
-  command `sh /home/protected/kpp-deploy.sh --if-new`, hourly. It installs the latest release when it is
+  command `sh /home/protected/kpp-deploy.sh --if-new`, user `me` (the files it replaces are yours, as
+  when you deploy over SSH; `web` cannot write them), hourly. It installs the latest release when it is
   neither installed nor tried before, and otherwise prints nothing; NearlyFreeSpeech.NET mails what a run prints,
   so a mail means an install or a failure. A release that failed its smoke test is rolled back and not tried
   again. It needs a kpp-deploy.sh with `--if-new` (fetch it again as in step 1).
